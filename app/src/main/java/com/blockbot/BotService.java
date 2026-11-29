@@ -59,7 +59,7 @@ public class BotService extends AccessibilityService {
     // overlay
     private WindowManager wm;
     private LinearLayout panel;
-    private TextView btn, status;
+    private TextView btn, status, loseBtn;
     private WindowManager.LayoutParams panelLp;
 
     // aim: where the dragged piece's centre is relative to the finger, in board cells.
@@ -139,7 +139,7 @@ public class BotService extends AccessibilityService {
         return 0;
     }
 
-    private int moveDelayMs() { return prefs.getInt("delay2", 200); }
+    private int moveDelayMs() { return prefs.getInt("delay3", 80); }
 
     // ------------------------------------------------------------------ overlay
 
@@ -163,6 +163,18 @@ public class BotService extends AccessibilityService {
         btn.setPadding(p, p, p, p);
         btn.setOnClickListener(v -> { if (running) stopBot(); else startBot(); });
         panel.addView(btn);
+
+        loseBtn = new TextView(this);
+        loseBtn.setText("💀");
+        loseBtn.setTextSize(17);
+        loseBtn.setPadding(p, p, p, p);
+        loseBtn.setOnClickListener(v -> {
+            loseMode = !loseMode;
+            updateLoseButton();
+            setStatus(loseMode ? "💀 mode perdre : pire coup à chaque fois" : "mode normal");
+            if (loseMode && !running) startBot();
+        });
+        panel.addView(loseBtn);
 
         status = new TextView(this);
         status.setText(BuildConfig.VERSION_TAG + " prêt");
@@ -214,6 +226,16 @@ public class BotService extends AccessibilityService {
     private void setStatus(String s) {
         Log.i(TAG, s);
         main.post(() -> { if (status != null) status.setText(s); });
+    }
+
+    private void updateLoseButton() {
+        main.post(() -> {
+            if (loseBtn == null) return;
+            GradientDrawable g = new GradientDrawable();
+            g.setColor(loseMode ? 0xFFB71C1C : 0x00000000);
+            g.setCornerRadius(10 * getResources().getDisplayMetrics().density);
+            loseBtn.setBackground(g);
+        });
     }
 
     private void setRunningUi(boolean on) {
@@ -359,6 +381,8 @@ public class BotService extends AccessibilityService {
     // ------------------------------------------------------------------ main loop
 
     private boolean forceMeasure;
+    private int chainCooldown;
+    volatile boolean loseMode;
     private final java.util.ArrayList<Vision.State> history = new java.util.ArrayList<>();
     private long unstableSince;
 
@@ -393,13 +417,14 @@ public class BotService extends AccessibilityService {
 
     private static final class Pending {
         long before, expected; Piece piece; int slot, row, col; Piece[] trayAfter;
-        int lines; boolean lastOfSet;
+        int lines; boolean lastOfSet, chained;
     }
 
     private void loop() throws InterruptedException {
         Solver solver = new Solver();
         Pending pending = null;
         forceMeasure = false;
+        chainCooldown = 0;
         history.clear();
         unstableSince = 0;
         int misses = 0, noMove = 0, moves = 0, noBoard = 0;
@@ -465,68 +490,127 @@ public class BotService extends AccessibilityService {
                     misses = 0;
                     checkLanding(pending, s.board);
                 }
+                // moves played "blind" in a row did not end where expected: be careful for a while
+                if (pending.chained && s.board != pending.expected) chainCooldown = 12;
                 pending = null;
             }
 
             if (s.board != banBoard) { java.util.Arrays.fill(solver.banned, 0); banBoard = -1; }
-            Solver.Move m = solver.bestMove(s.board, s.tray);
-            if (m == null) {
-                // no piece fits anywhere: the game is lost, let it end
-                if (++noMove >= 2) {
-                    setStatus("Partie perdue : aucune pièce ne rentre (" + moves + " coups)");
-                    running = false;
+
+            // Play from this screenshot. When everything is reliable, keep playing the next
+            // pieces of the set WITHOUT new screenshots: the bot knows what the board looks like
+            // after its own move (it simulates the line clears), so it can plan the next one.
+            Vision.State cur = s;
+            boolean chained = false;
+            while (running) {
+                Solver.Move m = loseMode ? worstMove(cur, solver.banned) : solver.bestMove(cur.board, cur.tray);
+                if (m == null) {
+                    if (chained) { Thread.sleep(moveDelayMs()); break; }   // check the real screen first
+                    if (++noMove >= 2) {
+                        setStatus((loseMode ? "💀 " : "") + "Partie perdue : aucune pièce ne rentre (" + moves + " coups)");
+                        loseMode = false;
+                        updateLoseButton();
+                        running = false;
+                    } else Thread.sleep(300);
                     break;
                 }
-                Thread.sleep(400);
-                continue;
-            }
-            noMove = 0;
-            if (solver.lastTimedOut) Log.i(TAG, "thinking time limit reached, playing best found");
-            Piece p = s.tray[m.slot];
-            double cx = L.gridX + (m.col + p.w / 2.0) * L.pitch;
-            double cy = L.gridY + (m.row + p.h / 2.0) * L.pitch;
-            float fx = (float) clamp(cx - offXFor(p.w) * L.pitch, 2, f.w - 3);
-            float fy = (float) clamp(cy - offYFor(p.h) * L.pitch, 2, f.h - 3);
-            float sx = (float) s.trayX[m.slot], sy = (float) s.trayY[m.slot];
+                noMove = 0;
+                Piece p = cur.tray[m.slot];
+                boolean measure = !loseMode && (forceMeasure || !knownY[p.h] || !knownX[p.w] || movesSinceMeasure >= 80);
+                if (measure && chained) { Thread.sleep(moveDelayMs()); break; }  // measuring needs a fresh screenshot
 
-            pending = new Pending();
-            pending.before = s.board;
-            pending.piece = p;
-            pending.slot = m.slot;
-            pending.row = m.row;
-            pending.col = m.col;
-            pending.trayAfter = s.tray.clone();
-            pending.trayAfter[m.slot] = null;
-            long[] out = new long[1];
-            pending.lines = Board.place(s.board, p.mask << (m.row * 8 + m.col), out);
-            pending.expected = out[0];
-            pending.lastOfSet = pending.trayAfter[0] == null && pending.trayAfter[1] == null && pending.trayAfter[2] == null;
+                double cx = L.gridX + (m.col + p.w / 2.0) * L.pitch;
+                double cy = L.gridY + (m.row + p.h / 2.0) * L.pitch;
+                float fx = (float) clamp(cx - offXFor(p.w) * L.pitch, 2, f.w - 3);
+                float fy = (float) clamp(cy - offYFor(p.h) * L.pitch, 2, f.h - 3);
+                float sx = (float) cur.trayX[m.slot], sy = (float) cur.trayY[m.slot];
 
-            moves++;
-            boolean measure = forceMeasure || !knownY[p.h] || !knownX[p.w] || movesSinceMeasure >= 80;
-            setStatus((measure ? "mesure · " : "") + "coup " + moves + " : " + p + " → (" + m.row + "," + m.col + ")");
-            if (measure) {
-                forceMeasure = false;
-                movesSinceMeasure = 0;
-                int moveMs = 230;
-                int endDwell = 350 + shotInterval;  // long enough to fit a screenshot in
-                CountDownLatch done = startGesture(stroke(sx, sy, fx, fy, 50, moveMs, endDwell));
-                Thread.sleep(50 + moveMs + 150);  // let the piece settle under the finger
-                Frame mid = capture();
-                boolean stillHeld = done.getCount() > 0;  // screenshot taken before release?
-                done.await(5, TimeUnit.SECONDS);
-                if (mid != null && mid.w == f.w && stillHeld) measureOffset(f, mid, L, p, fx, fy);
-                else Log.i(TAG, "measure: screenshot too late");
-            } else {
-                movesSinceMeasure++;
-                CountDownLatch done = startGesture(stroke(sx, sy, fx, fy, 40, 190, 170));
-                done.await(4, TimeUnit.SECONDS);
+                pending = new Pending();
+                pending.before = cur.board;
+                pending.piece = p;
+                pending.slot = m.slot;
+                pending.row = m.row;
+                pending.col = m.col;
+                pending.chained = chained;
+                pending.trayAfter = cur.tray.clone();
+                pending.trayAfter[m.slot] = null;
+                long[] out = new long[1];
+                pending.lines = Board.place(cur.board, p.mask << (m.row * 8 + m.col), out);
+                pending.expected = out[0];
+                pending.lastOfSet = pending.trayAfter[0] == null && pending.trayAfter[1] == null && pending.trayAfter[2] == null;
+
+                moves++;
+                if (chainCooldown > 0) chainCooldown--;
+                setStatus((loseMode ? "💀 " : "") + (measure ? "mesure · " : "") + "coup " + moves
+                        + " : " + p + " → (" + m.row + "," + m.col + ")");
+                if (measure) {
+                    forceMeasure = false;
+                    movesSinceMeasure = 0;
+                    int moveMs = 220;
+                    int endDwell = 350 + shotInterval;  // long enough to fit a screenshot in
+                    CountDownLatch done = startGesture(stroke(sx, sy, fx, fy, 40, moveMs, endDwell));
+                    Thread.sleep(40 + moveMs + 150);  // let the piece settle under the finger
+                    Frame mid = capture();
+                    boolean stillHeld = done.getCount() > 0;  // screenshot taken before release?
+                    done.await(5, TimeUnit.SECONDS);
+                    if (mid != null && mid.w == f.w && stillHeld) measureOffset(f, mid, L, p, fx, fy);
+                    else Log.i(TAG, "measure: screenshot too late");
+                } else {
+                    movesSinceMeasure++;
+                    CountDownLatch done = startGesture(stroke(sx, sy, fx, fy, 30, 160, 120));
+                    done.await(4, TimeUnit.SECONDS);
+                }
+
+                boolean canChain = !measure && !pending.lastOfSet && chainCooldown == 0 && misses == 0;
+                if (!canChain) {
+                    int delay = moveDelayMs();
+                    if (pending.lines > 0) delay = Math.max(delay, 400);      // lines disappearing
+                    if (pending.lastOfSet) delay = Math.max(delay, 450);      // 3 new pieces arriving
+                    Thread.sleep(delay);
+                    break;
+                }
+                // next piece of the set straight away, on the simulated board
+                Thread.sleep(pending.lines > 0 ? 220 : 60);
+                Vision.State next = new Vision.State();
+                next.board = pending.expected;
+                for (int k = 0; k < 3; k++) {
+                    next.tray[k] = pending.trayAfter[k];
+                    next.trayX[k] = cur.trayX[k];
+                    next.trayY[k] = cur.trayY[k];
+                }
+                next.trayPitch = cur.trayPitch;
+                cur = next;
+                chained = true;
             }
-            int delay = moveDelayMs();
-            if (pending.lines > 0) delay = Math.max(delay, 450);      // lines disappearing
-            if (pending.lastOfSet) delay = Math.max(delay, 500);      // 3 new pieces arriving
-            Thread.sleep(delay);
         }
+    }
+
+    // ------------------------------------------------------------------ "lose" mode
+
+    private final java.util.Random rnd = new java.util.Random();
+
+    /**
+     * The worst move: leaves the most holes and the messiest board, never clears a line,
+     * with a bit of randomness. The game ends quickly.
+     */
+    private Solver.Move worstMove(Vision.State st, long[] banned) {
+        Solver.Move best = null;
+        double bestScore = Double.NEGATIVE_INFINITY;
+        long[] out = new long[1];
+        Solver eval = new Solver();
+        for (int k = 0; k < 3; k++) {
+            Piece p = st.tray[k];
+            if (p == null) continue;
+            long starts = p.placements(st.board) & ~banned[k];
+            while (starts != 0) {
+                int pos = Long.numberOfTrailingZeros(starts);
+                starts &= starts - 1;
+                int lines = Board.place(st.board, p.mask << pos, out);
+                double score = -eval.evaluate(out[0]) - 60 * lines + rnd.nextDouble() * 3;
+                if (score > bestScore) { bestScore = score; best = new Solver.Move(k, pos / 8, pos % 8, score); }
+            }
+        }
+        return best;
     }
 
     /** The 3 new pieces are all visible and sitting at the centre of their slots (not moving). */

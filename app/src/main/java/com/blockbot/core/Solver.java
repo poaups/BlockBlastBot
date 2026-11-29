@@ -60,7 +60,7 @@ public final class Solver {
     }
 
     /** Maximum thinking time per move. When reached, the best move found so far is played. */
-    public long budgetMs = 1200;
+    public long budgetMs = 800;
     /** True if the last search ran out of time. */
     public boolean lastTimedOut;
     private long deadline;

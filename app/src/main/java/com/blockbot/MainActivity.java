@@ -45,7 +45,9 @@ public class MainActivity extends Activity {
                 "2. Ouvre Block Blast et lance une partie (en mode portrait).\n\n" +
                 "3. Appuie sur « ▶ START » dans la petite bulle noire. Les premiers coups sont un peu plus " +
                 "lents : le bot garde le doigt sur la pièce un instant pour mesurer sa visée (« mesure »), une fois par taille de pièce.\n\n" +
-                "Tu peux déplacer la bulle en glissant sur son texte. « ■ STOP » pour arrêter.",
+                "Tu peux déplacer la bulle en glissant sur son texte. « ■ STOP » pour arrêter.\n\n" +
+                "💀 : mode perdre. Le bot joue le pire coup à chaque fois pour finir la partie vite " +
+                "(rappuie pour revenir au mode normal).",
                 15, 0xFFE0E0E0));
 
         root.addView(button("Activer le bot (Accessibilité)", () ->
@@ -72,15 +74,15 @@ public class MainActivity extends Activity {
         speed.setPadding(0, pad, 0, 0);
         root.addView(speed);
         SeekBar bar = new SeekBar(this);
-        bar.setMax(1400);
-        int cur = prefs.getInt("delay2", 200);
-        bar.setProgress(cur - 100);
+        bar.setMax(1450);
+        int cur = prefs.getInt("delay3", 80);
+        bar.setProgress(cur - 50);
         speed.setText("Pause après chaque coup : " + cur + " ms");
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar s, int v, boolean user) {
-                int ms = v + 100;
+                int ms = v + 50;
                 speed.setText("Pause après chaque coup : " + ms + " ms");
-                prefs.edit().putInt("delay2", ms).apply();
+                prefs.edit().putInt("delay3", ms).apply();
             }
             @Override public void onStartTrackingTouch(SeekBar s) { }
             @Override public void onStopTrackingTouch(SeekBar s) { }
