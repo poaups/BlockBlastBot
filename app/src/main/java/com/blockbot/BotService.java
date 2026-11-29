@@ -260,7 +260,9 @@ public class BotService extends AccessibilityService {
     /** Blocking screenshot. Android limits the rate; the interval adapts if the phone complains. */
     private Frame capture() throws InterruptedException {
         for (int attempt = 0; attempt < 6 && running; attempt++) {
-            long wait = shotInterval - (System.currentTimeMillis() - lastShotAt);
+            // once the phone's limit is known, stay ~10% under it: a refusal costs more than a short wait
+            int pace = shotFloor > 340 ? Math.max(shotInterval, (int) (shotFloor * 1.1)) : shotInterval;
+            long wait = pace - (System.currentTimeMillis() - lastShotAt);
             if (wait > 0) Thread.sleep(wait);
             lastShotAt = System.currentTimeMillis();
             final Frame[] result = new Frame[1];
@@ -391,6 +393,7 @@ public class BotService extends AccessibilityService {
 
     private static final class Pending {
         long before, expected; Piece piece; int slot, row, col; Piece[] trayAfter;
+        int lines; boolean lastOfSet;
     }
 
     private void loop() throws InterruptedException {
@@ -425,7 +428,8 @@ public class BotService extends AccessibilityService {
             Vision.State s = Vision.read(f.px, f.w, f.h, L);
 
             // Fast path: the screen shows exactly what we expected after our last move.
-            boolean trusted = pending != null && s.board == pending.expected && sameTray(s.tray, pending.trayAfter);
+            boolean trusted = pending != null && s.board == pending.expected
+                    && (sameTray(s.tray, pending.trayAfter) || (pending.lastOfSet && newSetSettled(s, L)));
             if (!trusted) {
                 // otherwise wait until two screenshots agree (animations finished)...
                 if (unstableSince == 0) unstableSince = System.currentTimeMillis();
@@ -434,7 +438,10 @@ public class BotService extends AccessibilityService {
                 boolean stable = history.size() >= 2 && s.sameAs(history.get(history.size() - 2));
                 if (!stable) {
                     // ...but never longer than ~1.5 s: then decide by majority of the last screenshots
-                    if (System.currentTimeMillis() - unstableSince < 1500 || history.size() < 3) continue;
+                    if (System.currentTimeMillis() - unstableSince < 1500 || history.size() < 3) {
+                        Thread.sleep(150);   // animation in progress: no point capturing every frame
+                        continue;
+                    }
                     s = consensus(history);
                     Log.i(TAG, "screen never stable, using majority vote");
                 }
@@ -491,11 +498,12 @@ public class BotService extends AccessibilityService {
             pending.trayAfter = s.tray.clone();
             pending.trayAfter[m.slot] = null;
             long[] out = new long[1];
-            Board.place(s.board, p.mask << (m.row * 8 + m.col), out);
+            pending.lines = Board.place(s.board, p.mask << (m.row * 8 + m.col), out);
             pending.expected = out[0];
+            pending.lastOfSet = pending.trayAfter[0] == null && pending.trayAfter[1] == null && pending.trayAfter[2] == null;
 
             moves++;
-            boolean measure = forceMeasure || !knownY[p.h] || !knownX[p.w] || movesSinceMeasure >= 25;
+            boolean measure = forceMeasure || !knownY[p.h] || !knownX[p.w] || movesSinceMeasure >= 80;
             setStatus((measure ? "mesure · " : "") + "coup " + moves + " : " + p + " → (" + m.row + "," + m.col + ")");
             if (measure) {
                 forceMeasure = false;
@@ -514,8 +522,22 @@ public class BotService extends AccessibilityService {
                 CountDownLatch done = startGesture(stroke(sx, sy, fx, fy, 40, 190, 170));
                 done.await(4, TimeUnit.SECONDS);
             }
-            Thread.sleep(moveDelayMs());
+            int delay = moveDelayMs();
+            if (pending.lines > 0) delay = Math.max(delay, 450);      // lines disappearing
+            if (pending.lastOfSet) delay = Math.max(delay, 500);      // 3 new pieces arriving
+            Thread.sleep(delay);
         }
+    }
+
+    /** The 3 new pieces are all visible and sitting at the centre of their slots (not moving). */
+    private static boolean newSetSettled(Vision.State s, Vision.Layout L) {
+        for (int k = 0; k < 3; k++) {
+            if (s.tray[k] == null) return false;
+            double dx = (s.trayX[k] - (L.left + L.size * (k + 0.5) / 3.0)) / L.size;
+            double dy = (s.trayY[k] - (L.top + L.size * 1.31)) / L.size;
+            if (Math.abs(dx) > 0.015 || Math.abs(dy) > 0.04) return false;
+        }
+        return true;
     }
 
     private static boolean sameTray(Piece[] a, Piece[] b) {
