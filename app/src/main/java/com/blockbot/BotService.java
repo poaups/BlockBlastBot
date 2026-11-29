@@ -299,7 +299,10 @@ public class BotService extends AccessibilityService {
                 latch.countDown();
             }
             if (!latch.await(3, TimeUnit.SECONDS)) err[0] = 103;
-            if (result[0] != null) return result[0];
+            if (result[0] != null) {
+                if (shotInterval > 350) shotInterval -= 25;   // speed back up after refusals
+                return result[0];
+            }
             lastShotError = err[0];
             Log.w(TAG, "screenshot failed " + err[0]);
             if (err[0] == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
@@ -348,6 +351,36 @@ public class BotService extends AccessibilityService {
     // ------------------------------------------------------------------ main loop
 
     private boolean forceMeasure;
+    private final java.util.ArrayList<Vision.State> history = new java.util.ArrayList<>();
+    private long unstableSince;
+
+    /** Per-cell majority for the board, most frequent reading for each tray slot. */
+    private static Vision.State consensus(java.util.List<Vision.State> hs) {
+        Vision.State last = hs.get(hs.size() - 1);
+        Vision.State c = new Vision.State();
+        for (int bit = 0; bit < 64; bit++) {
+            int on = 0;
+            for (Vision.State h : hs) if (((h.board >>> bit) & 1) != 0) on++;
+            if (on * 2 > hs.size()) c.board |= 1L << bit;
+        }
+        for (int k = 0; k < 3; k++) {
+            Piece best = null; int bestN = -1;
+            for (Vision.State a : hs) {
+                int n = 0;
+                for (Vision.State b : hs)
+                    if (a.tray[k] == null ? b.tray[k] == null : a.tray[k].equals(b.tray[k])) n++;
+                if (n > bestN) { bestN = n; best = a.tray[k]; }
+            }
+            c.tray[k] = best;
+            c.trayX[k] = last.trayX[k];
+            c.trayY[k] = last.trayY[k];
+            if (best != null && last.tray[k] == null) {   // use a position from a reading that saw it
+                for (Vision.State a : hs) if (a.tray[k] != null) { c.trayX[k] = a.trayX[k]; c.trayY[k] = a.trayY[k]; }
+            }
+        }
+        c.trayPitch = last.trayPitch;
+        return c;
+    }
     private long banBoard = -1;
 
     private static final class Pending {
@@ -358,6 +391,8 @@ public class BotService extends AccessibilityService {
         Solver solver = new Solver();
         Pending pending = null;
         forceMeasure = false;
+        history.clear();
+        unstableSince = 0;
         int misses = 0, noMove = 0, moves = 0, noBoard = 0, noShot = 0;
         setStatus("démarrage…");
         while (running) {
@@ -380,15 +415,21 @@ public class BotService extends AccessibilityService {
             // Fast path: the screen shows exactly what we expected after our last move.
             boolean trusted = pending != null && s.board == pending.expected && sameTray(s.tray, pending.trayAfter);
             if (!trusted) {
-                // otherwise make sure the screen is stable (animations finished)
-                Frame f2 = capture();
-                if (f2 == null || f2.w != f.w) continue;
-                Vision.State s2 = Vision.read(f2.px, f2.w, f2.h, L);
-                if (!s.sameAs(s2)) continue;
-                f = f2;
-                s = s2;
+                // otherwise wait until two screenshots agree (animations finished)...
+                if (unstableSince == 0) unstableSince = System.currentTimeMillis();
+                history.add(s);
+                if (history.size() > 4) history.remove(0);
+                boolean stable = history.size() >= 2 && s.sameAs(history.get(history.size() - 2));
+                if (!stable) {
+                    // ...but never longer than ~1.5 s: then decide by majority of the last screenshots
+                    if (System.currentTimeMillis() - unstableSince < 1500 || history.size() < 3) continue;
+                    s = consensus(history);
+                    Log.i(TAG, "screen never stable, using majority vote");
+                }
             }
-            if (s.pieceCount() == 0) { Thread.sleep(150); continue; }
+            history.clear();
+            unstableSince = 0;
+            if (s.pieceCount() == 0) { Thread.sleep(120); continue; }
 
             // did the previous move land where we wanted?
             if (pending != null) {
@@ -411,8 +452,9 @@ public class BotService extends AccessibilityService {
             if (s.board != banBoard) { java.util.Arrays.fill(solver.banned, 0); banBoard = -1; }
             Solver.Move m = solver.bestMove(s.board, s.tray);
             if (m == null) {
-                if (++noMove >= 3) {
-                    setStatus("Game over : plus aucun coup possible (" + moves + " coups)");
+                // no piece fits anywhere: the game is lost, let it end
+                if (++noMove >= 2) {
+                    setStatus("Partie perdue : aucune pièce ne rentre (" + moves + " coups)");
                     running = false;
                     break;
                 }
@@ -420,6 +462,7 @@ public class BotService extends AccessibilityService {
                 continue;
             }
             noMove = 0;
+            if (solver.lastTimedOut) Log.i(TAG, "thinking time limit reached, playing best found");
             Piece p = s.tray[m.slot];
             double cx = L.gridX + (m.col + p.w / 2.0) * L.pitch;
             double cy = L.gridY + (m.row + p.h / 2.0) * L.pitch;

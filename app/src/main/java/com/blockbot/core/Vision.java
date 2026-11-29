@@ -130,12 +130,24 @@ public final class Vision {
         return tot > 0 && hits * 2 > tot;
     }
 
+    /**
+     * A cell is filled if at least 40% of 25 points spread over its centre are coloured:
+     * tolerant to the white shine sweeping over blocks and to confetti on empty cells.
+     */
     public static long readBoard(int[] px, int w, int h, Layout L) {
         long board = 0;
+        double sp = L.pitch * 0.13;
         for (int r = 0; r < 8; r++)
-            for (int c = 0; c < 8; c++)
-                if (blockAt(px, w, h, L.cellCenterX(c), L.cellCenterY(r), L.pitch * 0.2))
-                    board = Board.set(board, r, c);
+            for (int c = 0; c < 8; c++) {
+                double cx = L.cellCenterX(c), cy = L.cellCenterY(r);
+                int hits = 0;
+                for (int dy = -2; dy <= 2; dy++)
+                    for (int dx = -2; dx <= 2; dx++) {
+                        int xx = (int) Math.round(cx + dx * sp), yy = (int) Math.round(cy + dy * sp);
+                        if (xx >= 0 && yy >= 0 && xx < w && yy < h && isBlock(px[yy * w + xx])) hits++;
+                    }
+                if (hits >= 10) board = Board.set(board, r, c);
+            }
         return board;
     }
 

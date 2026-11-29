@@ -59,10 +59,18 @@ public final class Solver {
         for (int i = 0; i < 8; i++) memo[i] = new HashMap<>();
     }
 
+    /** Maximum thinking time per move. When reached, the best move found so far is played. */
+    public long budgetMs = 1200;
+    /** True if the last search ran out of time. */
+    public boolean lastTimedOut;
+    private long deadline;
+    private boolean timeUp;
+    private int nodes;
+
     /**
      * @param board current board
      * @param tray  pieces in the tray, index = slot; null for empty slots
-     * @return best move, or null if no piece can be placed
+     * @return best move, or null if no piece can be placed anywhere (the game is lost)
      */
     public Move bestMove(long board, Piece[] tray) {
         int n = 0;
@@ -73,12 +81,15 @@ public final class Solver {
         for (int i = 0; i < tray.length; i++)
             if (tray[i] != null) { pieces[k] = tray[i]; slots[k] = i; k++; }
         for (HashMap<Long, Double> m : memo) m.clear();
+        timeUp = false;
+        nodes = 0;
+        deadline = System.nanoTime() + budgetMs * 1_000_000L;
 
+        // 1) every possible first move, with a quick score (that move alone)
         int full = (1 << n) - 1;
-        Move best = null;
+        java.util.ArrayList<double[]> cands = new java.util.ArrayList<>();
         long[] out = new long[1];
         for (int i = 0; i < n; i++) {
-            // skip a duplicate shape already tried at this level
             boolean dup = false;
             for (int j = 0; j < i; j++)
                 if (pieces[j].mask == pieces[i].mask && banned[slots[j]] == banned[slots[i]]) dup = true;
@@ -89,11 +100,23 @@ public final class Solver {
                 int pos = Long.numberOfTrailingZeros(starts);
                 starts &= starts - 1;
                 int lines = Board.place(board, p.mask << pos, out);
-                long nb = out[0];
-                double v = reward(lines) + value(nb, full & ~(1 << i));
-                if (best == null || v > best.score) best = new Move(slots[i], pos / 8, pos % 8, v);
+                double quick = reward(lines) + evaluate(out[0]);
+                cands.add(new double[]{i, pos, quick, lines, Double.longBitsToDouble(out[0])});
             }
         }
+        if (cands.isEmpty()) { lastTimedOut = false; return null; }
+        // 2) deep search (all orders of the remaining pieces), most promising first
+        cands.sort((x, y) -> Double.compare(y[2], x[2]));
+        Move best = null;
+        for (double[] c : cands) {
+            int i = (int) c[0], pos = (int) c[1];
+            long nb = Double.doubleToRawLongBits(c[4]);
+            double v = reward((int) c[3]) + value(nb, full & ~(1 << i));
+            if (timeUp && best != null) break;        // unfinished: keep what we have
+            if (best == null || v > best.score) best = new Move(slots[i], pos / 8, pos % 8, v);
+            if (timeUp) break;
+        }
+        lastTimedOut = timeUp;
         return best;
     }
 
@@ -104,6 +127,8 @@ public final class Solver {
 
     private double value(long board, int remaining) {
         if (remaining == 0) return evaluate(board);
+        if ((++nodes & 1023) == 0 && System.nanoTime() > deadline) timeUp = true;
+        if (timeUp) return evaluate(board);
         HashMap<Long, Double> m = memo[remaining];
         Double cached = m.get(board);
         if (cached != null) return cached;
