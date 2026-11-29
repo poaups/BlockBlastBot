@@ -299,7 +299,7 @@ public class BotService extends AccessibilityService {
                 err[0] = 102;
                 latch.countDown();
             }
-            if (!latch.await(3, TimeUnit.SECONDS)) err[0] = 103;
+            if (!latch.await(1500, TimeUnit.MILLISECONDS)) err[0] = 103;
             if (result[0] != null) {
                 // speed back up after refusals, but not below the pace the phone accepts
                 if (shotInterval > shotFloor) shotInterval = Math.max(shotFloor, shotInterval - 10);
@@ -309,11 +309,12 @@ public class BotService extends AccessibilityService {
             Log.w(TAG, "screenshot failed " + err[0]);
             if (err[0] == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
                 // remember: this pace is too fast for this phone
-                shotFloor = Math.min(1000, Math.max(shotFloor, shotInterval + 40));
+                // jump straight to a slower pace (no long series of refusals)
+                shotFloor = Math.min(1000, Math.max(shotFloor, shotInterval + 60));
                 prefs.edit().putInt("shotFloor", shotFloor).apply();
-                shotInterval = Math.min(1200, Math.max(shotFloor, shotInterval + 100));
+                shotInterval = Math.min(1200, Math.max(shotFloor, (int) (shotInterval * 1.5)));
             } else {
-                Thread.sleep(150L * (attempt + 1));
+                Thread.sleep(100L * (attempt + 1));
             }
         }
         return null;
