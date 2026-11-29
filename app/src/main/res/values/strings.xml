@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Block Blast Bot</string>
+    <string name="service_name">Block Blast Bot</string>
+    <string name="service_desc">Joue automatiquement à Block Blast : lit la grille à l\'écran et place les pièces pour toi. N\'envoie aucune donnée nulle part.</string>
+</resources>
