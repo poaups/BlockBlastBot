@@ -26,19 +26,23 @@ jobs:
       - name: Build
         run: gradle assembleRelease --no-daemon --stacktrace
 
-      - name: Rename APK
-        run: cp app/build/outputs/apk/release/app-release.apk BlockBlastBot.apk
+      - name: Rename APK with version
+        run: |
+          V=$(grep -oP 'def appVersion = \K[0-9]+' app/build.gradle)
+          echo "VER=V$V" >> "$GITHUB_ENV"
+          cp app/build/outputs/apk/release/app-release.apk BlockBlastBot-V$V.apk
 
       - uses: actions/upload-artifact@v4
         with:
-          name: BlockBlastBot
-          path: BlockBlastBot.apk
+          name: BlockBlastBot-${{ env.VER }}
+          path: BlockBlastBot-${{ env.VER }}.apk
 
       - name: Publish release (direct download link)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release delete latest --yes --cleanup-tag || true
-          gh release create latest BlockBlastBot.apk \
-            --title "Block Blast Bot (build ${{ github.run_number }})" \
-            --notes "APK compilé automatiquement. Télécharge BlockBlastBot.apk ci-dessous."
+          gh release delete "$VER" --yes --cleanup-tag || true
+          gh release create "$VER" "BlockBlastBot-$VER.apk" --latest \
+            --title "Block Blast Bot $VER" \
+            --notes "APK compilé automatiquement. Télécharge BlockBlastBot-$VER.apk ci-dessous."

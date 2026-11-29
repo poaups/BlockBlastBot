@@ -193,26 +193,38 @@ public final class Vision {
     }
 
     /**
-     * Finds a piece being held by the finger: pixels that are coloured in {@code now}
-     * but were not in {@code before}, above {@code yMax}. Returns {cx, cy, width, height} or null.
+     * Finds a piece being dragged by the finger: solid areas that are coloured in {@code now}
+     * but were not in {@code before}, above {@code yMax}. Thin lines (the dotted "ghost" outline)
+     * are removed by an erosion. Returns {cx, cy, width, height} or null.
      */
-    public static double[] findFloating(int[] before, int[] now, int w, int h, int yMax) {
-        int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, maxX = -1, maxY = -1, cnt = 0;
-        int step = 2;
-        for (int y = 0; y < Math.min(h, yMax); y += step) {
-            int row = y * w;
-            for (int x = 0; x < w; x += step) {
-                int i = row + x;
-                if (isBlock(now[i]) && !isBlock(before[i])) {
-                    cnt++;
-                    if (x < minX) minX = x;
-                    if (x > maxX) maxX = x;
-                    if (y < minY) minY = y;
-                    if (y > maxY) maxY = y;
-                }
+    public static double[] findFloating(int[] before, int[] now, int w, int h, int yMax, double pitch) {
+        int step = Math.max(2, (int) (pitch / 20));
+        int gw = w / step, gh = Math.min(h, yMax) / step;
+        if (gw < 3 || gh < 3) return null;
+        boolean[] m = new boolean[gw * gh];
+        for (int gy = 0; gy < gh; gy++)
+            for (int gx = 0; gx < gw; gx++) {
+                int i = gy * step * w + gx * step;
+                m[gy * gw + gx] = isBlock(now[i]) && !isBlock(before[i]);
             }
-        }
-        if (cnt < 20) return null;
-        return new double[]{(minX + maxX + step) / 2.0, (minY + maxY + step) / 2.0, maxX - minX + step, maxY - minY + step};
+        int rad = 2; // ~0.1 cell: removes dotted outlines, keeps solid blocks
+        int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, maxX = -1, maxY = -1, cnt = 0;
+        for (int gy = rad; gy < gh - rad; gy++)
+            for (int gx = rad; gx < gw - rad; gx++) {
+                boolean all = true;
+                for (int dy = -rad; dy <= rad && all; dy++)
+                    for (int dx = -rad; dx <= rad; dx++)
+                        if (!m[(gy + dy) * gw + gx + dx]) { all = false; break; }
+                if (!all) continue;
+                cnt++;
+                if (gx < minX) minX = gx;
+                if (gx > maxX) maxX = gx;
+                if (gy < minY) minY = gy;
+                if (gy > maxY) maxY = gy;
+            }
+        if (cnt < 4) return null;
+        double x0 = (minX - rad) * step, x1 = (maxX + rad + 1) * step;
+        double y0 = (minY - rad) * step, y1 = (maxY + rad + 1) * step;
+        return new double[]{(x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0};
     }
 }

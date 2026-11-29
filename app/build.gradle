@@ -2,6 +2,9 @@ plugins {
     id 'com.android.application'
 }
 
+// Version: change this number for a new release (APK is named BlockBlastBot-V<number>.apk)
+def appVersion = 2
+
 android {
     namespace 'com.blockbot'
     compileSdk 35
@@ -10,8 +13,9 @@ android {
         applicationId "com.blockbot"
         minSdk 30          // Android 11+: needed for screenshots from the accessibility service
         targetSdk 35
-        versionCode 1
-        versionName "1.0"
+        versionCode appVersion
+        versionName "V${appVersion}"
+        buildConfigField "String", "VERSION_TAG", "\"V${appVersion}\""
     }
 
     signingConfigs {
@@ -32,6 +36,10 @@ android {
             minifyEnabled false
             signingConfig signingConfigs.fixed
         }
+    }
+
+    buildFeatures {
+        buildConfig true
     }
 
     lint {

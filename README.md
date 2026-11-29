@@ -4,9 +4,9 @@ Bot Android qui joue tout seul à **Block Blast** : il lit la grille à l'écran
 
 ## 📥 Télécharger l'APK
 
-👉 **https://github.com/poaups/BlockBlastBot/releases/download/latest/BlockBlastBot.apk**
+👉 **https://github.com/poaups/BlockBlastBot/releases/latest**
 
-(GitHub recompile l'APK automatiquement à chaque modification du code. Onglet **Actions** pour voir la compilation.)
+(La page affiche la dernière version, fichier `BlockBlastBot-VX.apk`. GitHub recompile l'APK automatiquement à chaque modification du code.)
 
 ## Installation (Android 11 ou plus récent)
 
@@ -17,7 +17,7 @@ Bot Android qui joue tout seul à **Block Blast** : il lit la grille à l'écran
 3. Une petite bulle noire **▶ START** apparaît en bas de l'écran.
 4. Ouvre Block Blast, lance une partie, appuie sur **▶ START**.
 
-Au premier lancement, le bot **se calibre** : il attrape une pièce, la tient au-dessus de la grille une seconde puis la relâche (elle revient dans le plateau). Ensuite il joue en boucle. Il s'arrête tout seul quand plus aucune pièce ne rentre.
+Les premiers coups sont un peu plus lents : le bot garde le doigt une demi-seconde sur la case visée et prend une capture pour mesurer où le jeu affiche la pièce par rapport au doigt (« calibrage »). Ensuite il joue vite et revérifie sa visée régulièrement. Il s'arrête tout seul quand plus aucune pièce ne rentre.
 
 ## Réglages
 

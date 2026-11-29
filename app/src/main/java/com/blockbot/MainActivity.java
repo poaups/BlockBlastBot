@@ -30,7 +30,7 @@ public class MainActivity extends Activity {
         root.setPadding(pad, pad * 2, pad, pad);
         root.setBackgroundColor(0xFF1B2347);
 
-        TextView title = text("Block Blast Bot", 26, Color.WHITE);
+        TextView title = text("Block Blast Bot " + BuildConfig.VERSION_TAG, 26, Color.WHITE);
         title.setGravity(Gravity.CENTER);
         root.addView(title);
 
@@ -43,8 +43,8 @@ public class MainActivity extends Activity {
                 "   Si l'interrupteur est grisé : bouton « Autoriser » ci-dessous → ⋮ (en haut à droite) " +
                 "→ « Autoriser les paramètres restreints », puis recommence.\n\n" +
                 "2. Ouvre Block Blast et lance une partie (en mode portrait).\n\n" +
-                "3. Appuie sur « ▶ START » dans la petite bulle noire. Au premier lancement le bot " +
-                "attrape une pièce et la relâche au-dessus de la grille pour se calibrer : c'est normal.\n\n" +
+                "3. Appuie sur « ▶ START » dans la petite bulle noire. Les premiers coups sont un peu plus " +
+                "lents : le bot garde le doigt sur la pièce un instant pour mesurer sa visée (« calibrage »).\n\n" +
                 "Tu peux déplacer la bulle en glissant sur son texte. « ■ STOP » pour arrêter.",
                 15, 0xFFE0E0E0));
 
@@ -58,7 +58,7 @@ public class MainActivity extends Activity {
         root.addView(button("Refaire la calibration", () -> {
             BotService s = BotService.instance;
             if (s != null) s.resetCalibration();
-            else getSharedPreferences("bot", MODE_PRIVATE).edit().putBoolean("cal", false).apply();
+            else getSharedPreferences("bot", MODE_PRIVATE).edit().remove("offX2").remove("offY2").remove("good2").apply();
             Toast.makeText(this, "Calibration réinitialisée", Toast.LENGTH_SHORT).show();
         }));
 
@@ -68,15 +68,15 @@ public class MainActivity extends Activity {
         speed.setPadding(0, pad, 0, 0);
         root.addView(speed);
         SeekBar bar = new SeekBar(this);
-        bar.setMax(1500);
-        int cur = prefs.getInt("delay", 550);
-        bar.setProgress(cur - 250);
+        bar.setMax(1400);
+        int cur = prefs.getInt("delay2", 200);
+        bar.setProgress(cur - 100);
         speed.setText("Pause après chaque coup : " + cur + " ms");
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar s, int v, boolean user) {
-                int ms = v + 250;
+                int ms = v + 100;
                 speed.setText("Pause après chaque coup : " + ms + " ms");
-                prefs.edit().putInt("delay", ms).apply();
+                prefs.edit().putInt("delay2", ms).apply();
             }
             @Override public void onStartTrackingTouch(SeekBar s) { }
             @Override public void onStopTrackingTouch(SeekBar s) { }
