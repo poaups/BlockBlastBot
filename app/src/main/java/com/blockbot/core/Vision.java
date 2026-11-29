@@ -109,8 +109,8 @@ public final class Vision {
         L.gridX = left + INSET * size;
         L.gridY = bestStart + INSET * size;
         L.pitch = size * (1 - 2 * INSET) / 8.0;
-        L.trayTop = (int) (bestStart + size + 0.02 * size);
-        L.trayBottom = (int) Math.min(h - 1, bestStart + size + 0.62 * size);
+        L.trayTop = (int) (bestStart + size + 0.04 * size);
+        L.trayBottom = (int) Math.min(h - 1, bestStart + size + 0.50 * size);
         return L;
     }
 
@@ -159,41 +159,93 @@ public final class Vision {
             double minArea = (L.pitch * TRAY_RATIO * 0.5) * (L.pitch * TRAY_RATIO * 0.5) / (step * step);
             if (cnt >= minArea) bb[k] = new int[]{minX, minY, maxX - minX + step, maxY - minY + step};
         }
-        // --- estimate tray cell size jointly for all pieces ---
+        // --- each piece: find its number of columns/rows from the gaps between cells ---
         double expected = L.pitch * TRAY_RATIO;
-        double bestS = expected, bestCost = Double.MAX_VALUE;
-        for (double sz = expected * 0.75; sz <= expected * 1.25; sz += 0.25) {
-            double cost = Math.abs(sz / expected - 1) * 0.6;
-            for (int[] q : bb) {
-                if (q == null) continue;
-                for (int d = 2; d <= 3; d++) {
-                    double n = q[d] / sz;
-                    double rn = Math.max(1, Math.min(5, Math.round(n)));
-                    cost += Math.abs(n - rn);
-                }
-            }
-            if (cost < bestCost) { bestCost = cost; bestS = sz; }
-        }
-        s.trayPitch = bestS;
+        s.trayPitch = expected;
         for (int k = 0; k < 3; k++) {
             int[] q = bb[k];
             if (q == null) continue;
-            int nw = (int) Math.max(1, Math.min(5, Math.round(q[2] / bestS)));
-            int nh = (int) Math.max(1, Math.min(5, Math.round(q[3] / bestS)));
-            double cw = q[2] / (double) nw, ch = q[3] / (double) nh;
-            boolean[][] cells = new boolean[nh][nw];
-            boolean any = false;
-            for (int i = 0; i < nh; i++)
-                for (int j = 0; j < nw; j++) {
-                    cells[i][j] = blockAt(px, w, h, q[0] + (j + 0.5) * cw, q[1] + (i + 0.5) * ch, Math.min(cw, ch) * 0.18);
-                    any |= cells[i][j];
-                }
-            if (!any) continue;
+            boolean[][] cells = bestCells(px, w, h, q, expected);
+            if (cells == null) continue;
             s.tray[k] = new Piece(cells);
             s.trayX[k] = q[0] + q[2] / 2.0;
             s.trayY[k] = q[1] + q[3] / 2.0;
         }
         return s;
+    }
+
+    /**
+     * Tries every grid size (1..5 x 1..5) for a tray piece bounding box and keeps the one where
+     * the cell boundaries fall on the thin gaps the game draws between blocks. Pieces that do
+     * not fit their slot are drawn smaller, so the cell size alone is not reliable.
+     */
+    static boolean[][] bestCells(int[] px, int w, int h, int[] q, double expected) {
+        boolean[][] best = null;
+        double bestScore = -1e9;
+        for (int nh = 1; nh <= 5; nh++) {
+            for (int nw = 1; nw <= 5; nw++) {
+                double sw = q[2] / (double) nw, sh = q[3] / (double) nh, sz = (sw + sh) / 2;
+                double asp = Math.abs(sw - sh) / sz;
+                if (asp > 0.25 || sz < expected * 0.45 || sz > expected * 1.3) continue;
+                boolean[][] cells = new boolean[nh][nw];
+                boolean[] rowUsed = new boolean[nh], colUsed = new boolean[nw];
+                for (int i = 0; i < nh; i++)
+                    for (int j = 0; j < nw; j++) {
+                        cells[i][j] = blockAt(px, w, h, q[0] + (j + 0.5) * sw, q[1] + (i + 0.5) * sh, sz * 0.15);
+                        if (cells[i][j]) { rowUsed[i] = true; colUsed[j] = true; }
+                    }
+                boolean tight = true;
+                for (boolean b : rowUsed) tight &= b;
+                for (boolean b : colUsed) tight &= b;
+                if (!tight) continue; // bounding box must touch blocks on every row/column
+                int win = Math.max(2, (int) Math.round(sz * 0.08));
+                int checks = 0, gaps = 0;
+                for (int i = 0; i < nh; i++)
+                    for (int j = 0; j < nw; j++) {
+                        if (!cells[i][j]) continue;
+                        if (j + 1 < nw && cells[i][j + 1]) {
+                            checks++;
+                            if (gapH(px, w, h, q[0] + (j + 1) * sw, q[1] + (i + 0.5) * sh, win, sz)) gaps++;
+                        }
+                        if (i + 1 < nh && cells[i + 1][j]) {
+                            checks++;
+                            if (gapV(px, w, h, q[0] + (j + 0.5) * sw, q[1] + (i + 1) * sh, win, sz)) gaps++;
+                        }
+                    }
+                double gapScore = checks == 0 ? 0.5 : gaps / (double) checks;
+                double score = 3 * gapScore - Math.abs(Math.log(sz / expected)) - asp;
+                if (score > bestScore) { bestScore = score; best = cells; }
+            }
+        }
+        return best;
+    }
+
+    /** Is there a non-block pixel near x (+-win) on a few lines around y? (vertical gap line) */
+    static boolean gapH(int[] px, int w, int h, double x, double y, int win, double sz) {
+        int hits = 0;
+        for (int t = -1; t <= 1; t++) {
+            int yy = (int) Math.round(y + t * sz * 0.2);
+            if (yy < 0 || yy >= h) continue;
+            for (int dx = -win; dx <= win; dx++) {
+                int xx = (int) Math.round(x) + dx;
+                if (xx >= 0 && xx < w && !isBlock(px[yy * w + xx])) { hits++; break; }
+            }
+        }
+        return hits >= 2;
+    }
+
+    /** Same as gapH for a horizontal gap line. */
+    static boolean gapV(int[] px, int w, int h, double x, double y, int win, double sz) {
+        int hits = 0;
+        for (int t = -1; t <= 1; t++) {
+            int xx = (int) Math.round(x + t * sz * 0.2);
+            if (xx < 0 || xx >= w) continue;
+            for (int dy = -win; dy <= win; dy++) {
+                int yy = (int) Math.round(y) + dy;
+                if (yy >= 0 && yy < h && !isBlock(px[yy * w + xx])) { hits++; break; }
+            }
+        }
+        return hits >= 2;
     }
 
     /**

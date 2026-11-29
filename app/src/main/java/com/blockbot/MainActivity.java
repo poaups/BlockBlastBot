@@ -59,8 +59,8 @@ public class MainActivity extends Activity {
             BotService s = BotService.instance;
             if (s != null) s.resetCalibration();
             else {
-                SharedPreferences.Editor e = getSharedPreferences("bot", MODE_PRIVATE).edit().remove("v3offX");
-                for (int h = 1; h <= 5; h++) e.remove("v3k" + h).remove("v3oy" + h);
+                SharedPreferences.Editor e = getSharedPreferences("bot", MODE_PRIVATE).edit();
+                for (int n = 1; n <= 5; n++) e.remove("v4kx" + n).remove("v4ky" + n).remove("v4ox" + n).remove("v4oy" + n);
                 e.apply();
             }
             Toast.makeText(this, "Calibration réinitialisée", Toast.LENGTH_SHORT).show();

@@ -46,6 +46,9 @@ public final class Solver {
             Piece.of("XXX", ".X."), Piece.of("X.", "XX", "X."), Piece.of("XX.", ".XX"),
             Piece.of("X.", "X.", "XX"), Piece.of("XXX", "X..")};
 
+    /** Anchor positions not to try as the first move, per tray slot (moves that just failed). */
+    public final long[] banned = new long[3];
+
     private Piece[] pieces;
     private int[] slots;
     @SuppressWarnings("unchecked")
@@ -77,10 +80,11 @@ public final class Solver {
         for (int i = 0; i < n; i++) {
             // skip a duplicate shape already tried at this level
             boolean dup = false;
-            for (int j = 0; j < i; j++) if (pieces[j].mask == pieces[i].mask) dup = true;
+            for (int j = 0; j < i; j++)
+                if (pieces[j].mask == pieces[i].mask && banned[slots[j]] == banned[slots[i]]) dup = true;
             if (dup) continue;
             Piece p = pieces[i];
-            long starts = p.placements(board);
+            long starts = p.placements(board) & ~banned[slots[i]];
             while (starts != 0) {
                 int pos = Long.numberOfTrailingZeros(starts);
                 starts &= starts - 1;
