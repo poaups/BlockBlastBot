@@ -44,7 +44,7 @@ public class MainActivity extends Activity {
                 "→ « Autoriser les paramètres restreints », puis recommence.\n\n" +
                 "2. Ouvre Block Blast et lance une partie (en mode portrait).\n\n" +
                 "3. Appuie sur « ▶ START » dans la petite bulle noire. Les premiers coups sont un peu plus " +
-                "lents : le bot garde le doigt sur la pièce un instant pour mesurer sa visée (« calibrage »).\n\n" +
+                "lents : le bot garde le doigt sur la pièce un instant pour mesurer sa visée (« mesure »), une fois par taille de pièce.\n\n" +
                 "Tu peux déplacer la bulle en glissant sur son texte. « ■ STOP » pour arrêter.",
                 15, 0xFFE0E0E0));
 
@@ -58,7 +58,11 @@ public class MainActivity extends Activity {
         root.addView(button("Refaire la calibration", () -> {
             BotService s = BotService.instance;
             if (s != null) s.resetCalibration();
-            else getSharedPreferences("bot", MODE_PRIVATE).edit().remove("offX2").remove("offY2").remove("good2").apply();
+            else {
+                SharedPreferences.Editor e = getSharedPreferences("bot", MODE_PRIVATE).edit().remove("v3offX");
+                for (int h = 1; h <= 5; h++) e.remove("v3k" + h).remove("v3oy" + h);
+                e.apply();
+            }
             Toast.makeText(this, "Calibration réinitialisée", Toast.LENGTH_SHORT).show();
         }));
 

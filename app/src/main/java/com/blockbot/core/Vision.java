@@ -55,6 +55,10 @@ public final class Vision {
         return (R > 120 || G > 120) && (mx - mn) > 60;
     }
 
+    static int colorDist(int a, int b) {
+        return Math.abs(r(a) - r(b)) + Math.abs(g(a) - g(b)) + Math.abs(b(a) - b(b));
+    }
+
     /** Board panel, empty cell or block. */
     static boolean isBoardish(int c) {
         if (isBlock(c)) return true;
@@ -205,7 +209,9 @@ public final class Vision {
         for (int gy = 0; gy < gh; gy++)
             for (int gx = 0; gx < gw; gx++) {
                 int i = gy * step * w + gx * step;
-                m[gy * gw + gx] = isBlock(now[i]) && !isBlock(before[i]);
+                // coloured now, and either empty before or a clearly different colour
+                // (the dragged piece can hover over blocks already on the board)
+                m[gy * gw + gx] = isBlock(now[i]) && (!isBlock(before[i]) || colorDist(now[i], before[i]) > 90);
             }
         int rad = 2; // ~0.1 cell: removes dotted outlines, keeps solid blocks
         int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, maxX = -1, maxY = -1, cnt = 0;

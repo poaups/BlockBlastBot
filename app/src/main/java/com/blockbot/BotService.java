@@ -61,10 +61,13 @@ public class BotService extends AccessibilityService {
     private TextView btn, status;
     private WindowManager.LayoutParams panelLp;
 
-    // aim: where the dragged piece's centre is relative to the finger, in board cells
+    // aim: where the dragged piece's centre is relative to the finger, in board cells.
+    // Vertical offset is learnt separately for each piece height (1..5 cells).
+    private static final double DEFAULT_OFF_Y = -3.0;
     private SharedPreferences prefs;
-    private double offX, offY;
-    private int goodMeasures;      // consecutive consistent measurements
+    private double offX;
+    private final double[] offY = new double[6];
+    private final boolean[] known = new boolean[6];
     private int movesSinceMeasure;
 
     // ------------------------------------------------------------------ lifecycle
@@ -90,23 +93,36 @@ public class BotService extends AccessibilityService {
     }
 
     void loadCalibration() {
-        offX = prefs.getFloat("offX2", 0f);
-        offY = prefs.getFloat("offY2", -2.0f);
-        goodMeasures = prefs.getInt("good2", 0);
+        offX = prefs.getFloat("v3offX", 0f);
+        for (int h = 1; h <= 5; h++) {
+            known[h] = prefs.getBoolean("v3k" + h, false);
+            offY[h] = prefs.getFloat("v3oy" + h, (float) DEFAULT_OFF_Y);
+        }
     }
 
     void resetCalibration() {
-        prefs.edit().remove("offX2").remove("offY2").remove("good2").apply();
+        SharedPreferences.Editor e = prefs.edit().remove("v3offX");
+        for (int h = 1; h <= 5; h++) e.remove("v3k" + h).remove("v3oy" + h);
+        e.apply();
         loadCalibration();
         setStatus("Calibration effacée");
     }
 
     private void saveCalibration() {
-        prefs.edit().putFloat("offX2", (float) offX).putFloat("offY2", (float) offY)
-                .putInt("good2", goodMeasures).apply();
+        SharedPreferences.Editor e = prefs.edit().putFloat("v3offX", (float) offX);
+        for (int h = 1; h <= 5; h++) e.putBoolean("v3k" + h, known[h]).putFloat("v3oy" + h, (float) offY[h]);
+        e.apply();
     }
 
-    private boolean confident() { return goodMeasures >= 2; }
+    /** Vertical offset for a piece of height h: measured value, else the closest measured height. */
+    private double offYFor(int h) {
+        if (known[h]) return offY[h];
+        for (int d = 1; d <= 4; d++) {
+            if (h - d >= 1 && known[h - d]) return offY[h - d];
+            if (h + d <= 5 && known[h + d]) return offY[h + d];
+        }
+        return offY[h];
+    }
 
     private int moveDelayMs() { return prefs.getInt("delay2", 200); }
 
@@ -317,6 +333,8 @@ public class BotService extends AccessibilityService {
 
     // ------------------------------------------------------------------ main loop
 
+    private boolean forceMeasure;
+
     private static final class Pending {
         long before, expected; Piece piece; int row, col; Piece[] trayAfter;
     }
@@ -324,6 +342,7 @@ public class BotService extends AccessibilityService {
     private void loop() throws InterruptedException {
         Solver solver = new Solver();
         Pending pending = null;
+        forceMeasure = false;
         int misses = 0, noMove = 0, moves = 0, noBoard = 0, noShot = 0;
         setStatus("démarrage…");
         while (running) {
@@ -360,9 +379,9 @@ public class BotService extends AccessibilityService {
             if (pending != null) {
                 if (s.board == pending.before) {
                     misses++;
-                    goodMeasures = 0;            // re-measure on the next move
-                    if (misses >= 3) { offY = -2.0; offX = 0; misses = 0; }
-                    setStatus("pièce refusée → je réajuste la visée");
+                    known[pending.piece.h] = false;   // re-measure this piece height
+                    forceMeasure = true;
+                    setStatus("pièce refusée → je re-mesure la visée");
                 } else {
                     misses = 0;
                     checkLanding(pending, s.board);
@@ -385,7 +404,7 @@ public class BotService extends AccessibilityService {
             double cx = L.gridX + (m.col + p.w / 2.0) * L.pitch;
             double cy = L.gridY + (m.row + p.h / 2.0) * L.pitch;
             float fx = (float) clamp(cx - offX * L.pitch, 2, f.w - 3);
-            float fy = (float) clamp(cy - offY * L.pitch, 2, f.h - 3);
+            float fy = (float) clamp(cy - offYFor(p.h) * L.pitch, 2, f.h - 3);
             float sx = (float) s.trayX[m.slot], sy = (float) s.trayY[m.slot];
 
             pending = new Pending();
@@ -400,19 +419,23 @@ public class BotService extends AccessibilityService {
             pending.expected = out[0];
 
             moves++;
-            boolean measure = !confident() || movesSinceMeasure >= 12;
-            setStatus((measure ? "calibrage · " : "") + "coup " + moves + " : " + p + " → (" + m.row + "," + m.col + ")");
+            boolean measure = forceMeasure || !known[p.h] || movesSinceMeasure >= 25;
+            setStatus((measure ? "mesure · " : "") + "coup " + moves + " : " + p + " → (" + m.row + "," + m.col + ")");
             if (measure) {
+                forceMeasure = false;
                 movesSinceMeasure = 0;
-                int moveMs = 220, endDwell = 650;
+                int moveMs = 230;
+                int endDwell = 350 + shotInterval;  // long enough to fit a screenshot in
                 CountDownLatch done = startGesture(stroke(sx, sy, fx, fy, 50, moveMs, endDwell));
-                Thread.sleep(50 + moveMs + 120);
-                Frame mid = capture();       // finger is resting on the target
-                done.await(4, TimeUnit.SECONDS);
-                if (mid != null && mid.w == f.w) measureOffset(f, mid, L, p, fx, fy);
+                Thread.sleep(50 + moveMs + 150);  // let the piece settle under the finger
+                Frame mid = capture();
+                boolean stillHeld = done.getCount() > 0;  // screenshot taken before release?
+                done.await(5, TimeUnit.SECONDS);
+                if (mid != null && mid.w == f.w && stillHeld) measureOffset(f, mid, L, p, fx, fy);
+                else Log.i(TAG, "measure: screenshot too late");
             } else {
                 movesSinceMeasure++;
-                CountDownLatch done = startGesture(stroke(sx, sy, fx, fy, 40, 190, 110));
+                CountDownLatch done = startGesture(stroke(sx, sy, fx, fy, 40, 190, 170));
                 done.await(4, TimeUnit.SECONDS);
             }
             Thread.sleep(moveDelayMs());
@@ -432,23 +455,23 @@ public class BotService extends AccessibilityService {
     /** Locates the dragged piece on the screenshot taken while the finger rests on the target. */
     private void measureOffset(Frame before, Frame mid, Vision.Layout L, Piece p, float fx, float fy) {
         double[] fl = Vision.findFloating(before.px, mid.px, mid.w, mid.h, L.trayTop, L.pitch);
-        if (fl == null) { Log.i(TAG, "measure: piece not found"); return; }
+        if (fl == null) { Log.i(TAG, "measure: piece not found"); setStatus("mesure : pièce non vue"); return; }
         double cw = fl[2] / L.pitch / p.w, ch = fl[3] / L.pitch / p.h;
-        if (cw < 0.75 || cw > 1.4 || ch < 0.75 || ch > 1.4 || Math.abs(cw - ch) > 0.3) {
+        if (cw < 0.8 || cw > 1.35 || ch < 0.8 || ch > 1.35 || Math.abs(cw - ch) > 0.25) {
+            // other things changed colour too (e.g. the game previewing a line clear): ignore
             Log.i(TAG, "measure: wrong size " + cw + " " + ch);
+            setStatus("mesure ignorée (aperçu de ligne)");
             return;
         }
         double nx = (fl[0] - fx) / L.pitch, ny = (fl[1] - fy) / L.pitch;
-        double diff = Math.hypot(nx - offX, ny - offY);
-        if (diff < 0.2) goodMeasures++;
-        else goodMeasures = 0;
-        // trust a big correction fully, smooth small ones
-        double k = diff > 0.5 ? 1.0 : 0.6;
-        offX += k * (nx - offX);
-        offY += k * (ny - offY);
+        if (Math.abs(nx) > 2.5 || ny < -6 || ny > 2) { Log.i(TAG, "measure: implausible " + nx + " " + ny); return; }
+        int h = p.h;
+        double k = known[h] ? 0.6 : 1.0;
+        offY[h] += k * (ny - offY[h]);
+        offX += (known[h] ? 0.5 : 0.8) * (nx - offX);
+        known[h] = true;
         saveCalibration();
-        setStatus(String.format(Locale.FRANCE, "visée mesurée : %.2f / %.2f cases%s",
-                offX, offY, confident() ? " ✔" : ""));
+        setStatus(String.format(Locale.FRANCE, "visée h%d mesurée : %.2f / %.2f", h, offX, offY[h]));
     }
 
     /** If the piece landed one or more cells away from the target, correct the offset. */
@@ -471,8 +494,9 @@ public class BotService extends AccessibilityService {
         int dr = br - pd.row, dc = bc - pd.col;
         // landed too far by (dr,dc): the real offset is bigger by about that much
         offX += 0.8 * dc;
-        offY += 0.8 * dr;
-        goodMeasures = 0;
+        offY[pd.piece.h] += 0.8 * dr;
+        known[pd.piece.h] = true;
+        forceMeasure = true;
         saveCalibration();
         setStatus("correction visée (" + dr + "," + dc + ")");
     }
