@@ -3,7 +3,7 @@ plugins {
 }
 
 // Version: change this number for a new release (APK is named BlockBlastBot-V<number>.apk)
-def appVersion = 6
+def appVersion = 7
 
 android {
     namespace 'com.blockbot'

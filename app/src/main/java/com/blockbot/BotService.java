@@ -53,6 +53,7 @@ public class BotService extends AccessibilityService {
     private volatile boolean running;
     private long lastShotAt;
     private int shotInterval = 350;   // grows automatically if the phone refuses screenshots
+    private int shotFloor = 340;      // fastest pace this phone accepted without refusing
     private int lastShotError;
 
     // overlay
@@ -300,13 +301,17 @@ public class BotService extends AccessibilityService {
             }
             if (!latch.await(3, TimeUnit.SECONDS)) err[0] = 103;
             if (result[0] != null) {
-                if (shotInterval > 350) shotInterval -= 25;   // speed back up after refusals
+                // speed back up after refusals, but not below the pace the phone accepts
+                if (shotInterval > shotFloor) shotInterval = Math.max(shotFloor, shotInterval - 10);
                 return result[0];
             }
             lastShotError = err[0];
             Log.w(TAG, "screenshot failed " + err[0]);
             if (err[0] == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
-                shotInterval = Math.min(1200, shotInterval + 100);
+                // remember: this pace is too fast for this phone
+                shotFloor = Math.min(1000, Math.max(shotFloor, shotInterval + 40));
+                prefs.edit().putInt("shotFloor", shotFloor).apply();
+                shotInterval = Math.min(1200, Math.max(shotFloor, shotInterval + 100));
             } else {
                 Thread.sleep(150L * (attempt + 1));
             }
@@ -393,16 +398,22 @@ public class BotService extends AccessibilityService {
         forceMeasure = false;
         history.clear();
         unstableSince = 0;
-        int misses = 0, noMove = 0, moves = 0, noBoard = 0, noShot = 0;
+        int misses = 0, noMove = 0, moves = 0, noBoard = 0;
+        long noShotSince = 0;
+        shotFloor = prefs.getInt("shotFloor", 340);
+        shotInterval = Math.max(shotInterval, shotFloor);
         setStatus("démarrage…");
         while (running) {
             Frame f = capture();
             if (f == null) {
-                if (++noShot >= 2) setStatus("capture refusée (code " + lastShotError + "), j'insiste…");
+                // only worth telling the user if it lasts (a real blockage)
+                if (noShotSince == 0) noShotSince = System.currentTimeMillis();
+                else if (System.currentTimeMillis() - noShotSince > 4000)
+                    setStatus("captures bloquées (code " + lastShotError + ")");
                 Thread.sleep(300);
                 continue;
             }
-            noShot = 0;
+            noShotSince = 0;
             Vision.Layout L = Vision.detect(f.px, f.w, f.h);
             if (L == null) {
                 if (++noBoard % 3 == 0) setStatus("grille introuvable (pub / menu ?)");
