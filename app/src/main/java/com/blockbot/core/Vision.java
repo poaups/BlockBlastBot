@@ -48,11 +48,15 @@ public final class Vision {
     static int g(int c) { return (c >> 8) & 255; }
     static int b(int c) { return c & 255; }
 
-    /** A coloured block (red/orange/yellow/green/cyan/blue/purple), not the dark-blue UI. */
+    /**
+     * A coloured block (red/orange/yellow/green/cyan/blue/purple), not the dark-blue UI.
+     * Bright and saturated: works in normal mode and during streaks, when the game darkens
+     * the background and uses deeper colours. White text and grey are not saturated.
+     */
     public static boolean isBlock(int c) {
         int R = r(c), G = g(c), B = b(c);
         int mx = Math.max(R, Math.max(G, B)), mn = Math.min(R, Math.min(G, B));
-        return (R > 120 || G > 120) && (mx - mn) > 60;
+        return mx >= 180 && (mx - mn) >= 90;
     }
 
     static int colorDist(int a, int b) {
@@ -138,26 +142,11 @@ public final class Vision {
     public static State read(int[] px, int w, int h, Layout L) {
         State s = new State();
         s.board = readBoard(px, w, h, L);
-        // --- tray: bounding box of coloured pixels in each third ---
+        // --- tray: bounding box of the coloured blobs in each third (confetti ignored) ---
         int[][] bb = new int[3][];
-        int step = Math.max(1, (int) (L.pitch / 28));
         for (int k = 0; k < 3; k++) {
-            int xa = L.left + L.size * k / 3 + 2, xb = L.left + L.size * (k + 1) / 3 - 2;
-            int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, maxX = -1, maxY = -1, cnt = 0;
-            for (int y = L.trayTop; y <= L.trayBottom; y += step) {
-                int row = y * w;
-                for (int x = Math.max(0, xa); x < Math.min(w, xb); x += step) {
-                    if (isBlock(px[row + x])) {
-                        cnt++;
-                        if (x < minX) minX = x;
-                        if (x > maxX) maxX = x;
-                        if (y < minY) minY = y;
-                        if (y > maxY) maxY = y;
-                    }
-                }
-            }
-            double minArea = (L.pitch * TRAY_RATIO * 0.5) * (L.pitch * TRAY_RATIO * 0.5) / (step * step);
-            if (cnt >= minArea) bb[k] = new int[]{minX, minY, maxX - minX + step, maxY - minY + step};
+            int xa = Math.max(0, L.left + L.size * k / 3 + 2), xb = Math.min(w, L.left + L.size * (k + 1) / 3 - 2);
+            bb[k] = trayBox(px, w, h, xa, xb, L.trayTop, Math.min(h, L.trayBottom + 1), L.pitch * TRAY_RATIO);
         }
         // --- each piece: find its number of columns/rows from the gaps between cells ---
         double expected = L.pitch * TRAY_RATIO;
@@ -172,6 +161,52 @@ public final class Vision {
             s.trayY[k] = q[1] + q[3] / 2.0;
         }
         return s;
+    }
+
+    /**
+     * Bounding box {x, y, w, h} of the big coloured blobs in a tray slot, or null.
+     * Small blobs (confetti, sparkles) are dropped: a real cell is at least ~40% of a tray cell wide.
+     */
+    static int[] trayBox(int[] px, int w, int h, int xa, int xb, int ya, int yb, double expected) {
+        int st = Math.max(1, (int) Math.round(expected / 16));
+        int gw = (xb - xa) / st, gh = (yb - ya) / st;
+        if (gw < 2 || gh < 2) return null;
+        boolean[] m = new boolean[gw * gh];
+        for (int gy = 0; gy < gh; gy++)
+            for (int gx = 0; gx < gw; gx++)
+                m[gy * gw + gx] = isBlock(px[(ya + gy * st) * w + xa + gx * st]);
+        double minSide = expected * 0.40 / st;      // in grid units
+        int minArea = (int) (minSide * minSide * 0.6);
+        int[] stack = new int[gw * gh];
+        boolean[] seen = new boolean[gw * gh];
+        int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, maxX = -1, maxY = -1;
+        for (int start = 0; start < m.length; start++) {
+            if (!m[start] || seen[start]) continue;
+            int sp = 0, area = 0;
+            int cx0 = Integer.MAX_VALUE, cy0 = Integer.MAX_VALUE, cx1 = -1, cy1 = -1;
+            stack[sp++] = start;
+            seen[start] = true;
+            while (sp > 0) {
+                int i = stack[--sp];
+                int x = i % gw, y = i / gw;
+                area++;
+                if (x < cx0) cx0 = x;
+                if (x > cx1) cx1 = x;
+                if (y < cy0) cy0 = y;
+                if (y > cy1) cy1 = y;
+                if (x > 0 && m[i - 1] && !seen[i - 1]) { seen[i - 1] = true; stack[sp++] = i - 1; }
+                if (x < gw - 1 && m[i + 1] && !seen[i + 1]) { seen[i + 1] = true; stack[sp++] = i + 1; }
+                if (y > 0 && m[i - gw] && !seen[i - gw]) { seen[i - gw] = true; stack[sp++] = i - gw; }
+                if (y < gh - 1 && m[i + gw] && !seen[i + gw]) { seen[i + gw] = true; stack[sp++] = i + gw; }
+            }
+            if (area < minArea || cx1 - cx0 + 1 < minSide || cy1 - cy0 + 1 < minSide) continue;
+            if (cx0 < minX) minX = cx0;
+            if (cx1 > maxX) maxX = cx1;
+            if (cy0 < minY) minY = cy0;
+            if (cy1 > maxY) maxY = cy1;
+        }
+        if (maxX < 0) return null;
+        return new int[]{xa + minX * st, ya + minY * st, (maxX - minX + 1) * st, (maxY - minY + 1) * st};
     }
 
     /**
