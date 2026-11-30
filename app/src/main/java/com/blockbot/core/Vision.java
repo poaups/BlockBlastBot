@@ -497,15 +497,32 @@ public final class Vision {
             "######.######.######.####.##.....##.",
             "##..##..####...####..####.##.....##."};
 
+    /** Shape of the words "GOT IT" (tutorial popups such as HARD ICE). */
+    static final String[] GOTIT_TPL = {
+            "..####.....####...######...#########",
+            ".#######..#######.######...#########",
+            "#######..########.######...#########",
+            "###...#..###...###..##.....###..##..",
+            "##..#######....###..##.....###..##..",
+            "###.########...###..##.....###..##..",
+            "####.###.########...##.....###..##..",
+            ".#######..#######...##.....###..##..",
+            "..#####....####.....##.....###..##.."};
+
+    /** Labels the bot may press: template, min/max width-to-height ratio of the text. */
+    static final Object[][] OK_BUTTONS = {
+            {"ACCEPT", ACCEPT_TPL, 4.3, 6.0},
+            {"GOT IT", GOTIT_TPL, 3.6, 4.9}};
+
     static boolean isOrangeButton(int c) {
         int R = r(c), G = g(c), B = b(c);
         return R >= 200 && G >= 90 && G <= 190 && B <= 130 && R - B >= 110;
     }
 
     /**
-     * Finds an orange button whose label reads "ACCEPT" (e.g. the MYSTERY BOX popup).
-     * The label is compared with a stored outline of the word, so RETRY / CONTINUE are not taken.
-     * Returns {x, y} of the button centre, or null.
+     * Finds an orange popup button whose label reads "ACCEPT" (MYSTERY BOX) or "GOT IT"
+     * (tutorial popups). The label is compared with stored outlines of the words, so
+     * RETRY / CONTINUE / REROLL are never taken. Returns {x, y, labelIndex} or null.
      */
     public static int[] findAcceptButton(int[] px, int w, int h) {
         int st = Math.max(1, w / 240);
@@ -537,17 +554,24 @@ public final class Vision {
             int bw = (x1 - x0 + 1) * st, bh = (y1 - y0 + 1) * st;
             if (bw < w * 0.3 || bh < h * 0.025 || bh > h * 0.09) continue;
             if (area < 0.4 * (x1 - x0 + 1) * (y1 - y0 + 1)) continue;
-            if (labelMatches(px, w, x0 * st, y0 * st, bw, bh, ACCEPT_TPL) >= 0.72)
-                return new int[]{x0 * st + bw / 2, y0 * st + bh / 2};
+            for (int t = 0; t < OK_BUTTONS.length; t++) {
+                double sim = labelMatches(px, w, x0 * st, y0 * st, bw, bh, (String[]) OK_BUTTONS[t][1],
+                        (Double) OK_BUTTONS[t][2], (Double) OK_BUTTONS[t][3]);
+                if (sim >= 0.72) return new int[]{x0 * st + bw / 2, y0 * st + bh / 2, t};
+            }
         }
         return null;
     }
 
     /** IoU between the light text inside a button and a word outline (0..1). */
-    static double labelMatches(int[] px, int w, int bx, int by, int bw, int bh, String[] tpl) {
+    static double labelMatches(int[] px, int w, int bx, int by, int bw, int bh, String[] tpl,
+                               double minAspect, double maxAspect) {
         int tx0 = Integer.MAX_VALUE, ty0 = Integer.MAX_VALUE, tx1 = -1, ty1 = -1, n = 0;
-        for (int y = by; y < by + bh; y++)
-            for (int x = bx; x < bx + bw; x++) {
+        // letters are in the middle of the button; the corners may show the popup behind it
+        int ix0 = bx + (int) (bw * 0.12), ix1 = bx + (int) (bw * 0.88);
+        int iy0 = by + (int) (bh * 0.12), iy1 = by + (int) (bh * 0.88);
+        for (int y = iy0; y < iy1; y++)
+            for (int x = ix0; x < ix1; x++) {
                 int c = px[y * w + x];
                 if (r(c) >= 215 && g(c) >= 195 && b(c) >= 170) {
                     n++;
@@ -560,7 +584,7 @@ public final class Vision {
         if (n < 20) return 0;
         int tw = tx1 - tx0 + 1, th = ty1 - ty0 + 1;
         double aspect = tw / (double) th;
-        if (aspect < 4.3 || aspect > 6.0) return 0;
+        if (aspect < minAspect || aspect > maxAspect) return 0;
         int GW = tpl[0].length(), GH = tpl.length;
         int inter = 0, uni = 0;
         for (int gy = 0; gy < GH; gy++)

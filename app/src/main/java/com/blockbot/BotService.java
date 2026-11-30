@@ -493,14 +493,14 @@ public class BotService extends AccessibilityService {
                 continue;
             }
             noShotSince = 0;
-            // game popup "MYSTERY BOX" (ACCEPT / REROLL): always accept. Checked first, because
-            // the popup is see-through and the board can still be detected behind it.
+            // game popups: "MYSTERY BOX" (ACCEPT / REROLL) -> ACCEPT; tutorials (HARD ICE...) -> GOT IT.
+            // Checked first, because popups can be see-through and the board still detected behind.
             int[] accept = Vision.findAcceptButton(f.px, f.w, f.h);
             if (accept != null) {
                 Path tap = new Path();
                 tap.moveTo(accept[0], accept[1]);
                 startGesture(new GestureDescription.StrokeDescription(tap, 0, 60)).await(2, TimeUnit.SECONDS);
-                setStatus("🎁 MYSTERY BOX : ACCEPT");
+                setStatus(accept[2] == 0 ? "🎁 MYSTERY BOX : ACCEPT" : "ℹ️ popup : GOT IT");
                 pending = null;          // the board will change: not a refused move
                 history.clear();
                 unstableSince = 0;
