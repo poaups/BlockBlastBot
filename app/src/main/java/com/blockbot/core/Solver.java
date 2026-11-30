@@ -32,6 +32,13 @@ public final class Solver {
     public double wFitBigL = 6.75;
     public double wFitOther = 1.5;
     public double wDead = 1000.0;
+    /**
+     * Streak: the game keeps a streak (bonus points) as long as a line is cleared at least once
+     * every 3 moves. Penalty for a plan that lets an active streak die.
+     */
+    public double wStreakBreak = 25.0;
+    /** Moves since the last line clear (0..2 = streak alive, 3 = no streak). Set by the caller. */
+    public int sinceClear = 3;
 
     private static final Piece P3x3 = Piece.of("XXX", "XXX", "XXX");
     private static final Piece H5 = Piece.of("XXXXX");
@@ -52,11 +59,11 @@ public final class Solver {
     private Piece[] pieces;
     private int[] slots;
     @SuppressWarnings("unchecked")
-    private final HashMap<Long, Double>[] memo = new HashMap[8];
+    private final HashMap<Long, Double>[] memo = new HashMap[32];
     private final long[] tmp = new long[1];
 
     public Solver() {
-        for (int i = 0; i < 8; i++) memo[i] = new HashMap<>();
+        for (int i = 0; i < 32; i++) memo[i] = new HashMap<>();
     }
 
     /** Maximum thinking time per move. When reached, the best move found so far is played. */
@@ -100,7 +107,7 @@ public final class Solver {
                 int pos = Long.numberOfTrailingZeros(starts);
                 starts &= starts - 1;
                 int lines = Board.place(board, p.mask << pos, out);
-                double quick = reward(lines) + evaluate(out[0]);
+                double quick = reward(lines) - streakCost(sinceClear, lines) + evaluate(out[0]);
                 cands.add(new double[]{i, pos, quick, lines, Double.longBitsToDouble(out[0])});
             }
         }
@@ -111,7 +118,9 @@ public final class Solver {
         for (double[] c : cands) {
             int i = (int) c[0], pos = (int) c[1];
             long nb = Double.doubleToRawLongBits(c[4]);
-            double v = reward((int) c[3]) + value(nb, full & ~(1 << i));
+            int lines = (int) c[3];
+            double v = reward(lines) - streakCost(sinceClear, lines)
+                    + value(nb, full & ~(1 << i), nextSince(sinceClear, lines));
             if (timeUp && best != null) break;        // unfinished: keep what we have
             if (best == null || v > best.score) best = new Move(slots[i], pos / 8, pos % 8, v);
             if (timeUp) break;
@@ -120,16 +129,27 @@ public final class Solver {
         return best;
     }
 
+    /** Streak state after a move: 0 after a clear, +1 otherwise, 3 = no streak. */
+    private static int nextSince(int since, int lines) {
+        if (lines > 0) return 0;
+        return since >= 3 ? 3 : since + 1;
+    }
+
+    /** Penalty if this move lets an active streak die. */
+    private double streakCost(int since, int lines) {
+        return (lines == 0 && since == 2) ? wStreakBreak : 0;
+    }
+
     private double reward(int lines) {
         if (lines == 0) return 0;
         return wLine * lines + wLine * (lines - 1) * (lines - 1);
     }
 
-    private double value(long board, int remaining) {
-        if (remaining == 0) return evaluate(board);
+    private double value(long board, int remaining, int since) {
+        if (remaining == 0) return evaluate(board) - endStreakRisk(since);
         if ((++nodes & 1023) == 0 && System.nanoTime() > deadline) timeUp = true;
-        if (timeUp) return evaluate(board);
-        HashMap<Long, Double> m = memo[remaining];
+        if (timeUp) return evaluate(board) - endStreakRisk(since);
+        HashMap<Long, Double> m = memo[remaining * 4 + since];
         Double cached = m.get(board);
         if (cached != null) return cached;
         double best = Double.NEGATIVE_INFINITY;
@@ -146,7 +166,8 @@ public final class Solver {
                 int pos = Long.numberOfTrailingZeros(starts);
                 starts &= starts - 1;
                 int lines = Board.place(board, p.mask << pos, out);
-                double v = reward(lines) + value(out[0], remaining & ~(1 << i));
+                double v = reward(lines) - streakCost(since, lines)
+                        + value(out[0], remaining & ~(1 << i), nextSince(since, lines));
                 if (v > best) best = v;
             }
         }
@@ -156,6 +177,13 @@ public final class Solver {
         }
         m.put(board, best);
         return best;
+    }
+
+    /** At the end of the planned pieces, a streak about to die is a risk for the next set. */
+    private double endStreakRisk(int since) {
+        if (since == 2) return wStreakBreak * 0.5;
+        if (since == 1) return wStreakBreak * 0.15;
+        return 0;
     }
 
     /** Heuristic value of a board (higher = safer). */

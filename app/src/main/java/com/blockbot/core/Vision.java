@@ -509,10 +509,24 @@ public final class Vision {
             ".#######..#######...##.....###..##..",
             "..#####....####.....##.....###..##.."};
 
+    /** Shape of the word "RETRY" (game over screen). */
+    static final String[] RETRY_TPL = {
+            "#####...#####.######.#####..###...##",
+            "######..#####.######.######..##..##.",
+            "###.###.###....####..###.###.######.",
+            "##..###.###.....##...##..###..####..",
+            "######..#####...##...######...####..",
+            "######..#####...##...######....##...",
+            "######..##......##...######....##...",
+            "##..##..#####...##...##..##....##...",
+            "##..###.#####...##...##..###...##..."};
+
     /** Labels the bot may press: template, min/max width-to-height ratio of the text. */
+    public static final int BTN_ACCEPT = 0, BTN_GOTIT = 1, BTN_RETRY = 2;
     static final Object[][] OK_BUTTONS = {
             {"ACCEPT", ACCEPT_TPL, 4.3, 6.0},
-            {"GOT IT", GOTIT_TPL, 3.6, 4.9}};
+            {"GOT IT", GOTIT_TPL, 3.6, 4.9},
+            {"RETRY", RETRY_TPL, 3.6, 4.6}};
 
     static boolean isOrangeButton(int c) {
         int R = r(c), G = g(c), B = b(c);
@@ -552,7 +566,7 @@ public final class Vision {
                 if (y < gh - 1 && m[i + gw] && !seen[i + gw]) { seen[i + gw] = true; stack[sp++] = i + gw; }
             }
             int bw = (x1 - x0 + 1) * st, bh = (y1 - y0 + 1) * st;
-            if (bw < w * 0.3 || bh < h * 0.025 || bh > h * 0.09) continue;
+            if (bw < w * 0.3 || bh < h * 0.025 || bh > h * 0.13) continue;
             if (area < 0.4 * (x1 - x0 + 1) * (y1 - y0 + 1)) continue;
             for (int t = 0; t < OK_BUTTONS.length; t++) {
                 double sim = labelMatches(px, w, x0 * st, y0 * st, bw, bh, (String[]) OK_BUTTONS[t][1],

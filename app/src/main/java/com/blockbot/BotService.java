@@ -59,6 +59,7 @@ public class BotService extends AccessibilityService {
     private int shotInterval = 350;   // grows automatically if the phone refuses screenshots
     private int shotFloor = 340;      // fastest pace this phone accepted without refusing
     private int lastShotError;
+    private volatile int lastW, lastH;     // size of the last good screenshot
 
     // overlay
     private WindowManager wm;
@@ -149,7 +150,7 @@ public class BotService extends AccessibilityService {
         return 0;
     }
 
-    private int moveDelayMs() { return prefs.getInt("delay3", 80); }
+    private int moveDelayMs() { return prefs.getInt("delay4", 60); }
 
     // ------------------------------------------------------------------ overlay
 
@@ -345,16 +346,31 @@ public class BotService extends AccessibilityService {
                     @Override public void onSuccess(ScreenshotResult shot) {
                         HardwareBuffer hb = shot.getHardwareBuffer();
                         try {
-                            Bitmap hw = Bitmap.wrapHardwareBuffer(hb, shot.getColorSpace());
+                            // some ads (HDR / wide-colour video) give buffers that the plain
+                            // conversion refuses: try several ways before giving up
+                            Bitmap hw = null;
+                            try { hw = Bitmap.wrapHardwareBuffer(hb, shot.getColorSpace()); } catch (Throwable ignored) { }
+                            if (hw == null) {
+                                try { hw = Bitmap.wrapHardwareBuffer(hb, android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB)); }
+                                catch (Throwable ignored) { }
+                            }
+                            Bitmap sw = null;
                             if (hw != null) {
-                                Bitmap sw = hw.copy(Bitmap.Config.ARGB_8888, false);
+                                try { sw = hw.copy(Bitmap.Config.ARGB_8888, false); } catch (Throwable ignored) { }
+                                if (sw == null) {
+                                    try { sw = hw.copy(Bitmap.Config.RGBA_F16, false); } catch (Throwable ignored) { }
+                                }
                                 hw.recycle();
+                            }
+                            if (sw != null) {
                                 int w = sw.getWidth(), h = sw.getHeight();
                                 int[] px = new int[w * h];
                                 sw.getPixels(px, 0, w, 0, 0, w, h);
                                 sw.recycle();
                                 result[0] = new Frame(px, w, h);
-                            } else err[0] = 100;
+                                lastW = w;
+                                lastH = h;
+                            } else err[0] = hw == null ? 100 : 101;
                         } catch (Throwable t) {
                             Log.e(TAG, "screenshot decode", t);
                             err[0] = 101;
@@ -432,6 +448,7 @@ public class BotService extends AccessibilityService {
 
     private boolean forceMeasure;
     private int chainCooldown;
+    private int sinceClear = 3, games;      // streak state; games played this session
     volatile boolean loseMode;
     private final java.util.ArrayList<Vision.State> history = new java.util.ArrayList<>();
     private long unstableSince;
@@ -467,7 +484,7 @@ public class BotService extends AccessibilityService {
 
     private static final class Pending {
         long before, expected; Piece piece; int slot, row, col; Piece[] trayAfter;
-        int lines; boolean lastOfSet, chained;
+        int lines, sinceBefore; boolean lastOfSet, chained;
     }
 
     private void loop() throws InterruptedException {
@@ -475,6 +492,7 @@ public class BotService extends AccessibilityService {
         Pending pending = null;
         forceMeasure = false;
         chainCooldown = 0;
+        sinceClear = 3;
         history.clear();
         unstableSince = 0;
         int misses = 0, noMove = 0, moves = 0, noBoard = 0;
@@ -485,10 +503,16 @@ public class BotService extends AccessibilityService {
         while (running) {
             Frame f = capture();
             if (f == null) {
-                // only worth telling the user if it lasts (a real blockage)
-                if (noShotSince == 0) noShotSince = System.currentTimeMillis();
-                else if (System.currentTimeMillis() - noShotSince > 4000)
+                long now = System.currentTimeMillis();
+                if (noShotSince == 0) noShotSince = now;
+                else if (now - noShotSince > 2000 && lastW > 0) {
+                    // no picture (some ads can't be captured): ads are closed through the
+                    // on-screen buttons anyway, so keep going without pixels
+                    if (noBoardSince == 0) noBoardSince = noShotSince;
+                    handleAds(now, lastW, lastH);
+                } else if (now - noShotSince > 4000) {
                     setStatus("captures bloquées (code " + lastShotError + ")");
+                }
                 Thread.sleep(300);
                 continue;
             }
@@ -496,11 +520,28 @@ public class BotService extends AccessibilityService {
             // game popups: "MYSTERY BOX" (ACCEPT / REROLL) -> ACCEPT; tutorials (HARD ICE...) -> GOT IT.
             // Checked first, because popups can be see-through and the board still detected behind.
             int[] accept = Vision.findAcceptButton(f.px, f.w, f.h);
+            if (accept != null && accept[2] == Vision.BTN_RETRY && loseMode) {
+                // 💀 mode: the game is lost as wanted, stop here
+                setStatus("💀 partie perdue (" + moves + " coups)");
+                loseMode = false;
+                updateLoseButton();
+                running = false;
+                break;
+            }
             if (accept != null) {
+                if (accept[2] == Vision.BTN_RETRY) {
+                    games++;
+                    sinceClear = 3;
+                    java.util.Arrays.fill(solver.banned, 0);
+                    banBoard = -1;
+                    chainCooldown = 0;
+                }
                 Path tap = new Path();
                 tap.moveTo(accept[0], accept[1]);
                 startGesture(new GestureDescription.StrokeDescription(tap, 0, 60)).await(2, TimeUnit.SECONDS);
-                setStatus(accept[2] == 0 ? "🎁 MYSTERY BOX : ACCEPT" : "ℹ️ popup : GOT IT");
+                setStatus(accept[2] == Vision.BTN_ACCEPT ? "🎁 MYSTERY BOX : ACCEPT"
+                        : accept[2] == Vision.BTN_GOTIT ? "ℹ️ popup : GOT IT"
+                        : "🔁 GAME OVER → RETRY (partie " + (games + 1) + ")");
                 pending = null;          // the board will change: not a refused move
                 history.clear();
                 unstableSince = 0;
@@ -549,6 +590,7 @@ public class BotService extends AccessibilityService {
             // did the previous move land where we wanted?
             if (pending != null) {
                 if (s.board == pending.before) {
+                    sinceClear = pending.sinceBefore;   // the move did not happen
                     misses++;
                     knownY[pending.piece.h] = false;   // re-measure this piece size
                     knownX[pending.piece.w] = false;
@@ -574,6 +616,7 @@ public class BotService extends AccessibilityService {
             Vision.State cur = s;
             boolean chained = false;
             while (running) {
+                solver.sinceClear = sinceClear;
                 Solver.Move m = loseMode ? worstMove(cur, solver.banned) : solver.bestMove(cur.board, cur.tray);
                 if (m == null) {
                     if (chained) { Thread.sleep(moveDelayMs()); break; }   // check the real screen first
@@ -588,12 +631,10 @@ public class BotService extends AccessibilityService {
                         Thread.sleep(400);
                         break;
                     }
-                    if (++noMove >= 2) {
-                        setStatus((loseMode ? "💀 " : "") + "Partie perdue : aucune pièce ne rentre (" + moves + " coups)");
-                        loseMode = false;
-                        updateLoseButton();
-                        running = false;
-                    } else Thread.sleep(300);
+                    // no piece fits: the game is lost. Wait for its GAME OVER screen,
+                    // where RETRY is pressed (or, in 💀 mode, the bot stops)
+                    if (++noMove >= 2) setStatus((loseMode ? "💀 " : "") + "plus aucune pièce ne rentre → j'attends RETRY");
+                    Thread.sleep(600);
                     break;
                 }
                 noMove = 0;
@@ -620,10 +661,14 @@ public class BotService extends AccessibilityService {
                 pending.lines = Board.place(cur.board, p.mask << (m.row * 8 + m.col), out);
                 pending.expected = out[0];
                 pending.lastOfSet = pending.trayAfter[0] == null && pending.trayAfter[1] == null && pending.trayAfter[2] == null;
+                pending.sinceBefore = sinceClear;
+                // streak: a line clear at least every 3 moves keeps it alive
+                sinceClear = pending.lines > 0 ? 0 : Math.min(3, sinceClear + 1);
 
                 moves++;
                 if (chainCooldown > 0) chainCooldown--;
-                setStatus((loseMode ? "💀 " : "🎮 ") + (measure ? "mesure · " : "") + "coup " + moves
+                setStatus((loseMode ? "💀 " : "🎮 ") + (measure ? "mesure · " : "")
+                        + (sinceClear < 3 && !loseMode ? "🔥 " : "") + "coup " + moves
                         + " : " + p + " → (" + m.row + "," + m.col + ")");
                 if (measure) {
                     forceMeasure = false;
@@ -639,20 +684,20 @@ public class BotService extends AccessibilityService {
                     else Log.i(TAG, "measure: screenshot too late");
                 } else {
                     movesSinceMeasure++;
-                    CountDownLatch done = startGesture(stroke(sx, sy, fx, fy, 30, 160, 120));
+                    CountDownLatch done = startGesture(stroke(sx, sy, fx, fy, 25, 140, 100));
                     done.await(4, TimeUnit.SECONDS);
                 }
 
                 boolean canChain = !measure && !pending.lastOfSet && chainCooldown == 0 && misses == 0;
                 if (!canChain) {
                     int delay = moveDelayMs();
-                    if (pending.lines > 0) delay = Math.max(delay, 400);      // lines disappearing
-                    if (pending.lastOfSet) delay = Math.max(delay, 450);      // 3 new pieces arriving
+                    if (pending.lines > 0) delay = Math.max(delay, 330);      // lines disappearing
+                    if (pending.lastOfSet) delay = Math.max(delay, 380);      // 3 new pieces arriving
                     Thread.sleep(delay);
                     break;
                 }
                 // next piece of the set straight away, on the simulated board
-                Thread.sleep(pending.lines > 0 ? 220 : 60);
+                Thread.sleep(pending.lines > 0 ? 180 : 40);
                 Vision.State next = new Vision.State();
                 next.board = pending.expected;
                 for (int k = 0; k < 3; k++) {

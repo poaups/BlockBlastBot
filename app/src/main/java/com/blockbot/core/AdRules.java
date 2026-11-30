@@ -101,7 +101,7 @@ public final class AdRules {
             "close", "dismiss", "btn_x", "ic_x", "iv_x", "cancel_button"};
 
     static final String[] SKIP_WORDS = {
-            "skip", "passer", "ignorer", "skip ad", "skip video", "skip_button"};
+            "skip", "passer", "ignorer", "skip ad", "skip video", "skip_button", "next", "suivant"};
 
     /** Never click buttons containing these (they open the store / browser / buy something). */
     static final String[] FORBIDDEN = {
