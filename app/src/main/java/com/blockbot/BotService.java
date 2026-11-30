@@ -218,12 +218,44 @@ public class BotService extends AccessibilityService {
                         return true;
                     case MotionEvent.ACTION_UP:
                         prefs.edit().putInt("panelX", panelLp.x).putInt("panelY", panelLp.y).apply();
+                        refreshBubbleRect();
                         return true;
                 }
                 return false;
             }
         });
         wm.addView(panel, panelLp);
+        panel.post(this::refreshBubbleRect);
+    }
+
+    /** Where our bubble is on screen, so the screen reader can ignore it. */
+    private void refreshBubbleRect() {
+        main.post(() -> {
+            if (panel == null || panel.getWidth() == 0) return;
+            int[] loc = new int[2];
+            panel.getLocationOnScreen(loc);
+            Vision.exclude = new int[]{loc[0], loc[1], loc[0] + panel.getWidth(), loc[1] + panel.getHeight()};
+        });
+    }
+
+    /** If the bubble covers the board or the pieces, move it below the pieces (or to the top). */
+    private void keepBubbleOutOfTheWay(Vision.Layout L, int screenH) {
+        int[] ex = Vision.exclude;
+        if (ex == null) return;
+        int zoneTop = L.top - (int) (0.05 * L.size), zoneBottom = L.trayBottom;
+        if (ex[3] <= zoneTop || ex[1] >= zoneBottom) return;     // not overlapping: fine
+        int bh = ex[3] - ex[1];
+        int newY = zoneBottom + (int) (0.01 * screenH);
+        if (newY + bh > screenH) newY = 0;                       // no room below: top of the screen
+        final int y = newY;
+        main.post(() -> {
+            if (panel == null) return;
+            panelLp.y = y - (ex[1] - panelLp.y);                  // keep the same window offset
+            try { wm.updateViewLayout(panel, panelLp); } catch (Exception ignored) { }
+            prefs.edit().putInt("panelX", panelLp.x).putInt("panelY", panelLp.y).apply();
+        });
+        Vision.exclude = null;
+        refreshBubbleRect();
     }
 
     private void removeOverlay() {
@@ -236,6 +268,7 @@ public class BotService extends AccessibilityService {
     private void setStatus(String s) {
         Log.i(TAG, s);
         main.post(() -> { if (status != null) status.setText(s); });
+        refreshBubbleRect();
     }
 
     private void updateLoseButton() {
@@ -457,8 +490,8 @@ public class BotService extends AccessibilityService {
             if (L == null) {
                 long now = System.currentTimeMillis();
                 if (noBoardSince == 0) noBoardSince = now;
-                if (now - noBoardSince > 1200) handleAds(now, f.w, f.h);
-                else if (++noBoard % 3 == 0) setStatus("grille introuvable (pub / menu ?)");
+                if (now - noBoardSince > 1500) handleAds(now, f.w, f.h);
+                else if (++noBoard % 3 == 0) setStatus("🎮 grille cachée…");
                 Thread.sleep(450);
                 continue;
             }
@@ -466,6 +499,7 @@ public class BotService extends AccessibilityService {
             noBoardSince = 0;
             backsInARow = 0;
             rememberGame();
+            keepBubbleOutOfTheWay(L, f.h);
             Vision.State s = Vision.read(f.px, f.w, f.h, L);
 
             // Fast path: the screen shows exactly what we expected after our last move.
@@ -557,7 +591,7 @@ public class BotService extends AccessibilityService {
 
                 moves++;
                 if (chainCooldown > 0) chainCooldown--;
-                setStatus((loseMode ? "💀 " : "") + (measure ? "mesure · " : "") + "coup " + moves
+                setStatus((loseMode ? "💀 " : "🎮 ") + (measure ? "mesure · " : "") + "coup " + moves
                         + " : " + p + " → (" + m.row + "," + m.col + ")");
                 if (measure) {
                     forceMeasure = false;
@@ -611,6 +645,8 @@ public class BotService extends AccessibilityService {
 
     /** While the board is visible, remember which app/activity is the game. */
     private void rememberGame() {
+        // the activity in front while the board is visible IS the game screen
+        if (curClass != null && curPkg != null && curPkg.equals(gamePkg)) gameClass = curClass;
         long now = System.currentTimeMillis();
         if (gamePkg != null && now - lastRemember < 20000) return;
         lastRemember = now;
@@ -642,34 +678,39 @@ public class BotService extends AccessibilityService {
         String pkg = activePackage();
         boolean inGame = pkg != null && pkg.equals(gamePkg);
         boolean inStore = STORE.equals(pkg);
+        // the game's own screen (menu, popup, animation): never press Back there
+        boolean gameScreen = inGame && (gameClass == null || curClass == null || curClass.equals(gameClass));
         boolean elsewhere = pkg != null && gamePkg != null && !inGame && !inStore
-                && !pkg.equals(getPackageName()) && !pkg.equals("com.android.systemui");
+                && !pkg.equals(getPackageName()) && !pkg.contains("systemui") && !pkg.contains("launcher");
         if (elsewhere) {
             // left the game right after one of our clicks (store app, browser...): go back
-            if (now - lastAdActionAt < 8000 && backsInARow < 4) {
-                back("sorti du jeu par erreur → retour");
-            } else {
-                setStatus("Block Blast n'est pas à l'écran");
-            }
+            if (now - lastAdActionAt < 8000 && backsInARow < 4) back("📺 sorti du jeu par erreur → retour");
+            else setStatus("Block Blast n'est pas à l'écran (" + shortName(pkg) + ")");
             return;
         }
         CloseButton c = findCloseButton(sw, sh);
         if (c != null) {
             boolean ok = click(c);
             lastAdActionAt = now;
-            setStatus("pub : je ferme (" + c.label + ")" + (ok ? "" : " ?"));
+            setStatus("📺 PUB : je ferme (" + c.label + ")" + (ok ? "" : " ?"));
             Thread.sleep(700);
             return;
         }
-        // nothing to click
         if (inStore && now - noBoardSince > 4000 && now - lastBackAt > 3000) {
-            back("store : retour");
-        } else if (inGame && gameClass != null && curClass != null && !curClass.equals(gameClass)
-                && now - noBoardSince > 35000 && now - lastBackAt > 10000) {
-            back("pub sans croix lisible : retour");   // last resort, only inside an ad screen
+            back("📺 store : retour");
+        } else if (inGame && !gameScreen && now - noBoardSince > 35000 && now - lastBackAt > 10000) {
+            back("📺 pub sans croix lisible : retour");   // only inside an ad screen
+        } else if (gameScreen) {
+            setStatus("🎮 grille cachée (menu / animation ?) · " + shortName(curClass));
         } else {
-            setStatus("pub / menu : j'attends une croix…");
+            setStatus("📺 PUB : j'attends la croix… · " + shortName(inStore ? pkg : curClass));
         }
+    }
+
+    private static String shortName(String s) {
+        if (s == null) return "?";
+        int i = s.lastIndexOf('.');
+        return i >= 0 && i < s.length() - 1 ? s.substring(i + 1) : s;
     }
 
     private void back(String why) {
@@ -689,6 +730,7 @@ public class BotService extends AccessibilityService {
         java.util.ArrayList<AccessibilityNodeInfo> roots = new java.util.ArrayList<>();
         try {
             for (AccessibilityWindowInfo w : getWindows()) {
+                if (w.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
                 AccessibilityNodeInfo r = w.getRoot();
                 if (r != null) roots.add(r);
             }
@@ -700,7 +742,8 @@ public class BotService extends AccessibilityService {
         CloseButton best = null;
         java.util.ArrayDeque<AccessibilityNodeInfo> stack = new java.util.ArrayDeque<>();
         for (AccessibilityNodeInfo root : roots) {
-            if (root.getPackageName() != null && root.getPackageName().toString().equals(getPackageName())) continue;
+            String rp = root.getPackageName() == null ? "" : root.getPackageName().toString();
+            if (rp.equals(getPackageName()) || rp.contains("systemui") || rp.contains("launcher")) continue;
             stack.clear();
             stack.push(root);
             int visited = 0;

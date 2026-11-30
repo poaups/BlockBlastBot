@@ -13,6 +13,13 @@ public final class Vision {
     /** Expected tray cell size relative to board cell size (measured: ~0.59). */
     public static double TRAY_RATIO = 0.59;
 
+    /** Screen area to ignore (the bot's own floating bubble): {left, top, right, bottom} or null. */
+    public static volatile int[] exclude;
+
+    static boolean excluded(int[] ex, int x, int y) {
+        return ex != null && x >= ex[0] && x < ex[2] && y >= ex[1] && y < ex[3];
+    }
+
     public static final class Layout {
         public int left, top, size;      // board panel in screen pixels
         public double gridX, gridY, pitch; // top-left of the 8x8 grid + cell pitch
@@ -76,12 +83,17 @@ public final class Vision {
         int yA = (int) (h * 0.05), yB = (int) (h * 0.95);
         // 1) rows that are (almost) entirely board-coloured; tolerate thin shadow rows
         int maxGap = Math.max(2, h / 60);
+        int[] ex = exclude;
         int bestStart = -1, bestEnd = -1, runStart = -1, lastGood = -1;
         for (int y = yA; y < yB; y++) {
             int ok = 0, tot = 0;
             int row = y * w;
-            for (int x = x0; x < x1; x += 3) { tot++; if (isBoardish(px[row + x])) ok++; }
-            if (ok >= tot * 0.85) {
+            for (int x = x0; x < x1; x += 3) {
+                if (excluded(ex, x, y)) continue;          // hidden by our bubble: no opinion
+                tot++;
+                if (isBoardish(px[row + x])) ok++;
+            }
+            if (tot < 10 || ok >= tot * 0.85) {
                 if (runStart < 0 || y - lastGood > maxGap) runStart = y;
                 lastGood = y;
                 if (y - runStart > bestEnd - bestStart) { bestStart = runStart; bestEnd = y; }
@@ -94,6 +106,7 @@ public final class Vision {
         int[] ls = new int[64], rs = new int[64];
         for (int i = 0; i < 64; i++) {
             int y = bestStart + (int) ((i + 0.5) * bandLen / 64.0);
+            if (ex != null && y >= ex[1] && y < ex[3]) continue;   // row crosses our bubble
             int row = y * w;
             int l = -1, r = -1;
             for (int x = 0; x < w / 3; x++) if (isBoardish(px[row + x]) && isBoardish(px[row + x + 1])) { l = x; break; }
