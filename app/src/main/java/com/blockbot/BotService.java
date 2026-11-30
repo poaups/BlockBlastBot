@@ -83,6 +83,8 @@ public class BotService extends AccessibilityService {
         instance = this;
         prefs = getSharedPreferences("bot", MODE_PRIVATE);
         loadCalibration();
+        gamePkg = prefs.getString("gamePkg", null);
+        if (notAGame(gamePkg)) gamePkg = null;     // a wrong value learnt by an older version
         showOverlay();
     }
 
@@ -193,6 +195,14 @@ public class BotService extends AccessibilityService {
         dumpBtn.setPadding(p / 2, p, p / 2, p);
         dumpBtn.setOnClickListener(v -> new Thread(this::dumpScreen).start());
         panel.addView(dumpBtn);
+
+        TextView quitBtn = new TextView(this);
+        quitBtn.setText("✖");
+        quitBtn.setTextColor(0xFFFF8A80);
+        quitBtn.setTextSize(16);
+        quitBtn.setPadding(p, p, p / 2, p);
+        quitBtn.setOnClickListener(v -> quit());
+        panel.addView(quitBtn);
 
         status = new TextView(this);
         status.setText(BuildConfig.VERSION_TAG + " prêt");
@@ -315,6 +325,13 @@ public class BotService extends AccessibilityService {
             running = false;
             setRunningUi(false);
         });
+    }
+
+    /** ✖: stops the bot, removes the bubble and turns the accessibility service off. */
+    void quit() {
+        stopBot();
+        removeOverlay();
+        try { disableSelf(); } catch (Exception e) { Log.w(TAG, "disableSelf", e); }
     }
 
     void stopBot() {
@@ -548,6 +565,20 @@ public class BotService extends AccessibilityService {
                 Thread.sleep(900);
                 continue;
             }
+            // in-game popups drawn as a white card with an × (e.g. "Your Rank - Watch ad"):
+            // press the ×, never the buttons inside the card
+            int[] cardX = Vision.findCardClose(f.px, f.w, f.h);
+            if (cardX != null) {
+                Path tap = new Path();
+                tap.moveTo(cardX[0], cardX[1]);
+                startGesture(new GestureDescription.StrokeDescription(tap, 0, 60)).await(2, TimeUnit.SECONDS);
+                setStatus("✖ popup fermé");
+                pending = null;
+                history.clear();
+                unstableSince = 0;
+                Thread.sleep(700);
+                continue;
+            }
             Vision.Layout L = Vision.detect(f.px, f.w, f.h);
             if (L == null) {
                 long now = System.currentTimeMillis();
@@ -720,22 +751,44 @@ public class BotService extends AccessibilityService {
     private long noBoardSince, lastAdActionAt, lastBackAt, lastRemember;
     private int backsInARow;
 
+    private String candidatePkg;
+    private int candidateCount;
+
+    /** Apps that can never be the game (store, browsers, system screens, this bot). */
+    private boolean notAGame(String pkg) {
+        return pkg == null || pkg.equals(getPackageName()) || pkg.equals(STORE)
+                || pkg.contains("systemui") || pkg.contains("launcher") || pkg.contains("chrome")
+                || pkg.contains("browser") || pkg.contains("firefox") || pkg.contains("packageinstaller")
+                || pkg.contains("permissioncontroller") || pkg.startsWith("com.android.settings")
+                || pkg.equals("com.google.android.gms") || pkg.contains("recorder") || pkg.contains("recordify");
+    }
+
     /** While the board is visible, remember which app/activity is the game. */
     private void rememberGame() {
         // the activity in front while the board is visible IS the game screen
         if (curClass != null && curPkg != null && curPkg.equals(gamePkg)) gameClass = curClass;
         long now = System.currentTimeMillis();
-        if (gamePkg != null && now - lastRemember < 20000) return;
+        boolean settled = gamePkg != null && candidatePkg == null;
+        if (now - lastRemember < (settled ? 20000 : 2500)) return;
         lastRemember = now;
         try {
             AccessibilityNodeInfo root = getRootInActiveWindow();
-            if (root != null && root.getPackageName() != null) {
-                String pkg = root.getPackageName().toString();
-                if (!pkg.equals(getPackageName())) {
-                    gamePkg = pkg;
-                    if (pkg.equals(curPkg) && curClass != null) gameClass = curClass;
-                }
+            if (root == null || root.getPackageName() == null) return;
+            String pkg = root.getPackageName().toString();
+            if (notAGame(pkg)) return;
+            if (gamePkg == null) {
+                gamePkg = pkg;
+            } else if (!pkg.equals(gamePkg)) {
+                // only switch after seeing the same other app 3 times with the board visible
+                if (pkg.equals(candidatePkg)) {
+                    if (++candidateCount >= 3) { gamePkg = pkg; candidatePkg = null; }
+                } else { candidatePkg = pkg; candidateCount = 1; }
+                return;
+            } else {
+                candidatePkg = null;
             }
+            prefs.edit().putString("gamePkg", gamePkg).apply();
+            if (pkg.equals(curPkg) && curClass != null) gameClass = curClass;
         } catch (Exception e) { Log.w(TAG, "rememberGame", e); }
     }
 

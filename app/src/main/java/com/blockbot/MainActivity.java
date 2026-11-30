@@ -49,7 +49,9 @@ public class MainActivity extends Activity {
                 "💀 : mode perdre. Le bot joue le pire coup à chaque fois pour finir la partie vite " +
                 "(rappuie pour revenir au mode normal).\n\n" +
                 "En mode normal, après un GAME OVER le bot appuie sur RETRY et rejoue tout seul. " +
-                "🔥 dans la bulle = série (streak) en cours : il essaie de casser une ligne au moins tous les 3 coups.",
+                "🔥 dans la bulle = série (streak) en cours : il essaie de casser une ligne au moins tous les 3 coups.\n\n" +
+                "Fenêtres du jeu avec une croix (ex. « Your Rank ») : le bot appuie sur la croix, jamais sur « Watch ad ».\n" +
+                "✖ dans la bulle : ferme complètement le bot.",
                 15, 0xFFE0E0E0));
 
         root.addView(button("Activer le bot (Accessibilité)", () ->
@@ -58,6 +60,12 @@ public class MainActivity extends Activity {
             Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
             i.setData(Uri.parse("package:" + getPackageName()));
             startActivity(i);
+        }));
+        root.addView(button("✖ Fermer le bot (le désactive complètement)", () -> {
+            BotService s = BotService.instance;
+            if (s != null) s.quit();
+            Toast.makeText(this, "Bot fermé", Toast.LENGTH_SHORT).show();
+            finish();
         }));
         root.addView(button("Refaire la calibration", () -> {
             BotService s = BotService.instance;

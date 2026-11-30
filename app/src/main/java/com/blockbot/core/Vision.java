@@ -618,4 +618,127 @@ public final class Vision {
             }
         return uni == 0 ? 0 : inter / (double) uni;
     }
+
+    /**
+     * In-game popups drawn as a big WHITE card with a small dark "×" in its top-right corner
+     * (e.g. "Your Rank - Watch ads to rank up faster"). Returns the × centre {x, y} or null.
+     * Only the × is ever returned (never a button inside the card such as "Watch ad").
+     */
+    public static int[] findCardClose(int[] px, int w, int h) {
+        int st = Math.max(1, w / 180);
+        int gw = w / st, gh = h / st;
+        boolean[] m = new boolean[gw * gh];
+        for (int gy = 0; gy < gh; gy++)
+            for (int gx = 0; gx < gw; gx++) {
+                int c = px[(gy * st) * w + gx * st];
+                m[gy * gw + gx] = r(c) >= 235 && g(c) >= 235 && b(c) >= 235;
+            }
+        boolean[] seen = new boolean[gw * gh];
+        int[] stack = new int[gw * gh];
+        for (int start = 0; start < m.length; start++) {
+            if (!m[start] || seen[start]) continue;
+            int sp = 0, area = 0, x0 = Integer.MAX_VALUE, y0 = Integer.MAX_VALUE, x1 = -1, y1 = -1;
+            stack[sp++] = start;
+            seen[start] = true;
+            while (sp > 0) {
+                int i = stack[--sp];
+                int x = i % gw, y = i / gw;
+                area++;
+                if (x < x0) x0 = x;
+                if (x > x1) x1 = x;
+                if (y < y0) y0 = y;
+                if (y > y1) y1 = y;
+                if (x > 0 && m[i - 1] && !seen[i - 1]) { seen[i - 1] = true; stack[sp++] = i - 1; }
+                if (x < gw - 1 && m[i + 1] && !seen[i + 1]) { seen[i + 1] = true; stack[sp++] = i + 1; }
+                if (y > 0 && m[i - gw] && !seen[i - gw]) { seen[i - gw] = true; stack[sp++] = i - gw; }
+                if (y < gh - 1 && m[i + gw] && !seen[i + gw]) { seen[i + gw] = true; stack[sp++] = i + gw; }
+            }
+            int cx0 = x0 * st, cy0 = y0 * st, cw = (x1 - x0 + 1) * st, ch = (y1 - y0 + 1) * st;
+            // a card: wide, tall enough, centred, mostly white
+            if (cw < w * 0.55 || ch < h * 0.15 || ch > h * 0.8) continue;
+            if (Math.abs(cx0 + cw / 2.0 - w / 2.0) > w * 0.12) continue;
+            if (area < 0.5 * (x1 - x0 + 1) * (y1 - y0 + 1)) continue;
+            int[] x = findX(px, w, h, cx0 + (int) (cw * 0.75), cy0, cx0 + cw, cy0 + (int) (ch * 0.22));
+            if (x != null) return x;
+        }
+        return null;
+    }
+
+    /**
+     * A small dark "×" inside the given area: each dark blob is tested separately (the card's
+     * rounded corner lets the dark background show through, that blob is not an ×).
+     */
+    static int[] findX(int[] px, int w, int h, int ax0, int ay0, int ax1, int ay1) {
+        ax0 = Math.max(0, ax0); ay0 = Math.max(0, ay0); ax1 = Math.min(w, ax1); ay1 = Math.min(h, ay1);
+        int aw = ax1 - ax0, ah = ay1 - ay0;
+        if (aw <= 0 || ah <= 0) return null;
+        boolean[] m = new boolean[aw * ah];
+        for (int y = 0; y < ah; y++)
+            for (int x = 0; x < aw; x++) {
+                int c = px[(ay0 + y) * w + ax0 + x];
+                m[y * aw + x] = Math.max(r(c), Math.max(g(c), b(c))) < 150;
+            }
+        boolean[] seen = new boolean[aw * ah];
+        int[] stack = new int[aw * ah];
+        for (int start = 0; start < m.length; start++) {
+            if (!m[start] || seen[start]) continue;
+            int sp = 0, n = 0, x0 = Integer.MAX_VALUE, y0 = Integer.MAX_VALUE, x1 = -1, y1 = -1;
+            boolean touchesEdge = false;
+            stack[sp++] = start;
+            seen[start] = true;
+            while (sp > 0) {
+                int i = stack[--sp];
+                int x = i % aw, y = i / aw;
+                n++;
+                if (x == 0 || y == 0 || x == aw - 1 || y == ah - 1) touchesEdge = true;
+                if (x < x0) x0 = x;
+                if (x > x1) x1 = x;
+                if (y < y0) y0 = y;
+                if (y > y1) y1 = y;
+                // 8-connectivity: the strokes of an × are thin and diagonal
+                for (int dy = -1; dy <= 1; dy++)
+                    for (int dx = -1; dx <= 1; dx++) {
+                        int xx = x + dx, yy = y + dy;
+                        if (xx < 0 || yy < 0 || xx >= aw || yy >= ah) continue;
+                        int j = yy * aw + xx;
+                        if (m[j] && !seen[j]) { seen[j] = true; stack[sp++] = j; }
+                    }
+            }
+            if (touchesEdge || n < 8) continue;
+            int[] r = xShape(px, w, ax0 + x0, ay0 + y0, ax0 + x1, ay0 + y1);
+            if (r != null) return r;
+        }
+        return null;
+    }
+
+    /** Is the dark shape in this box an "×"? two dark diagonals, light middle of the edges. */
+    static int[] xShape(int[] px, int w, int x0, int y0, int x1, int y1) {
+        int bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+        if (bw > w * 0.09 || bh > w * 0.09 || bw < 5 || bh < 5) return null;
+        double asp = bw / (double) bh;
+        if (asp < 0.6 || asp > 1.6) return null;
+        int diag = 0, tot = 0;
+        for (int i = 1; i < 10; i++) {
+            double t = i / 10.0;
+            tot += 2;
+            if (darkNear(px, w, x0 + t * (bw - 1), y0 + t * (bh - 1))) diag++;
+            if (darkNear(px, w, x1 - t * (bw - 1), y0 + t * (bh - 1))) diag++;
+        }
+        if (diag < tot * 0.8) return null;
+        if (darkNear(px, w, x0 + bw / 2.0, y0) || darkNear(px, w, x0 + bw / 2.0, y1)
+                || darkNear(px, w, x0, y0 + bh / 2.0) || darkNear(px, w, x1, y0 + bh / 2.0)) return null;
+        return new int[]{x0 + bw / 2, y0 + bh / 2};
+    }
+
+    static boolean darkNear(int[] px, int w, double x, double y) {
+        int h = px.length / w;
+        for (int dy = -1; dy <= 1; dy++)
+            for (int dx = -1; dx <= 1; dx++) {
+                int xx = (int) Math.round(x) + dx, yy = (int) Math.round(y) + dy;
+                if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+                int c = px[yy * w + xx];
+                if (Math.max(r(c), Math.max(g(c), b(c))) < 150) return true;
+            }
+        return false;
+    }
 }
