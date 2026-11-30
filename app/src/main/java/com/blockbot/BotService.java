@@ -186,6 +186,13 @@ public class BotService extends AccessibilityService {
         });
         panel.addView(loseBtn);
 
+        TextView dumpBtn = new TextView(this);
+        dumpBtn.setText("🔍");
+        dumpBtn.setTextSize(15);
+        dumpBtn.setPadding(p / 2, p, p / 2, p);
+        dumpBtn.setOnClickListener(v -> new Thread(this::dumpScreen).start());
+        panel.addView(dumpBtn);
+
         status = new TextView(this);
         status.setText(BuildConfig.VERSION_TAG + " prêt");
         status.setTextColor(0xFFDDDDDD);
@@ -688,7 +695,7 @@ public class BotService extends AccessibilityService {
             else setStatus("Block Blast n'est pas à l'écran (" + shortName(pkg) + ")");
             return;
         }
-        CloseButton c = findCloseButton(sw, sh);
+        CloseButton c = findCloseButton(sw, sh, !gameScreen);
         if (c != null) {
             boolean ok = click(c);
             lastAdActionAt = now;
@@ -726,7 +733,14 @@ public class BotService extends AccessibilityService {
     }
 
     /** Best close/skip button over all windows on screen (our own bubble excluded). */
-    private CloseButton findCloseButton(int sw, int sh) {
+    private final java.util.HashSet<String> triedCorners = new java.util.HashSet<>();
+    private String triedFor;
+
+    private CloseButton findCloseButton(int sw, int sh, boolean adContext) {
+        // corners already tried on this ad screen are skipped (try the next one)
+        String screenKey = curPkg + "/" + curClass;
+        if (!screenKey.equals(triedFor)) { triedCorners.clear(); triedFor = screenKey; }
+        CloseButton corner = null;
         java.util.ArrayList<AccessibilityNodeInfo> roots = new java.util.ArrayList<>();
         try {
             for (AccessibilityWindowInfo w : getWindows()) {
@@ -760,7 +774,22 @@ public class BotService extends AccessibilityService {
                 String desc = n.getContentDescription() == null ? null : n.getContentDescription().toString();
                 String id = n.getViewIdResourceName();
                 int sc = AdRules.score(text, desc, id, r.width(), r.height(), sw, sh);
-                if (sc <= 0) continue;
+                if (sc <= 0) {
+                    if (adContext) {
+                        int cs = AdRules.cornerScore(text, desc, id, n.isClickable(), insideWebView(n),
+                                r.left, r.top, r.right, r.bottom, sw, sh);
+                        String key = r.left + "," + r.top + "," + r.right + "," + r.bottom;
+                        if (cs > 0 && !triedCorners.contains(key)
+                                && (corner == null || cs > corner.score || (cs == corner.score && r.top < corner.r.top))) {
+                            corner = new CloseButton();
+                            corner.node = n;
+                            corner.r.set(r);
+                            corner.score = cs;
+                            corner.label = "coin " + (cs == 2 ? "haut-gauche" : "haut-droit");
+                        }
+                    }
+                    continue;
+                }
                 if (best == null || sc > best.score || (sc == best.score && r.top < best.r.top)) {
                     best = new CloseButton();
                     best.node = n;
@@ -770,7 +799,65 @@ public class BotService extends AccessibilityService {
                 }
             }
         }
+        if (best == null && corner != null) {
+            triedCorners.add(corner.r.left + "," + corner.r.top + "," + corner.r.right + "," + corner.r.bottom);
+            return corner;
+        }
         return best;
+    }
+
+    /** Is this node part of the ad's web content (clicking there opens the store)? */
+    private static boolean insideWebView(AccessibilityNodeInfo n) {
+        AccessibilityNodeInfo p = n;
+        for (int i = 0; i < 40 && p != null; i++) {
+            CharSequence cls = p.getClassName();
+            if (cls != null && cls.toString().contains("WebView")) return true;
+            p = p.getParent();
+        }
+        return false;
+    }
+
+    /** 🔍: copies the list of on-screen buttons to the clipboard (to paste in the chat). */
+    private void dumpScreen() {
+        StringBuilder sb = new StringBuilder("BlockBot " + BuildConfig.VERSION_TAG + " · " + curPkg + "/" + curClass + "\n");
+        try {
+            for (AccessibilityWindowInfo w : getWindows()) {
+                AccessibilityNodeInfo root = w.getRoot();
+                if (root == null) continue;
+                sb.append("== window type ").append(w.getType()).append(' ').append(root.getPackageName()).append('\n');
+                dumpNode(root, 0, sb);
+                if (sb.length() > 20000) break;
+            }
+        } catch (Exception e) { sb.append("error ").append(e); }
+        final String text = sb.toString();
+        main.post(() -> {
+            try {
+                android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("blockbot", text));
+                setStatus("🔍 liste des boutons copiée : colle-la dans le chat");
+            } catch (Exception e) {
+                setStatus("🔍 copie impossible : " + e);
+            }
+        });
+    }
+
+    private void dumpNode(AccessibilityNodeInfo n, int depth, StringBuilder sb) {
+        if (n == null || depth > 30 || sb.length() > 20000) return;
+        Rect r = new Rect();
+        n.getBoundsInScreen(r);
+        CharSequence cls = n.getClassName(), t = n.getText(), d = n.getContentDescription();
+        String id = n.getViewIdResourceName();
+        if (t != null || d != null || id != null || n.isClickable()) {
+            for (int i = 0; i < depth; i++) sb.append(' ');
+            sb.append(cls == null ? "?" : shortName(cls.toString()))
+              .append(n.isClickable() ? " [click]" : "")
+              .append(t != null ? " t=\"" + t + "\"" : "")
+              .append(d != null ? " d=\"" + d + "\"" : "")
+              .append(id != null ? " id=" + id : "")
+              .append(" @").append(r.left).append(',').append(r.top).append(',').append(r.right).append(',').append(r.bottom)
+              .append('\n');
+        }
+        for (int i = 0; i < n.getChildCount(); i++) dumpNode(n.getChild(i), depth + 1, sb);
     }
 
     /** Click the button itself (no coordinates involved), else a small clickable parent, else a tap. */

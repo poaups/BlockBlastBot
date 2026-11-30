@@ -37,6 +37,32 @@ public final class AdRules {
         return s;
     }
 
+    /**
+     * Fallback for unnamed icons (like an ad's "▶|" skip arrow): a small native button in a top
+     * corner of an AD screen. Never inside the ad's own web content, never pause/sound/info.
+     * Returns 0 (no) or 1..2 (top-left preferred).
+     */
+    public static int cornerScore(String text, String desc, String viewId, boolean clickable,
+                                  boolean insideWebView, int left, int top, int right, int bottom,
+                                  int screenW, int screenH) {
+        if (!clickable || insideWebView) return 0;
+        int bw = right - left, bh = bottom - top;
+        if (bw <= 0 || bh <= 0 || bw > screenW * 0.32 || bh > screenH * 0.07) return 0;
+        if (top > screenH * 0.16) return 0;                       // top of the screen only
+        boolean leftCorner = left < screenW * 0.30, rightCorner = right > screenW * 0.70;
+        if (!leftCorner && !rightCorner) return 0;
+        String all = (norm(text) + " " + norm(desc) + " " + norm(viewId)).trim();
+        for (String bad : FORBIDDEN) if (all.contains(bad)) return 0;
+        for (String bad : NOT_CLOSE_ICONS) if (all.contains(bad)) return 0;
+        return leftCorner ? 2 : 1;
+    }
+
+    /** Icons that sit in ad corners but are not close/skip buttons. */
+    static final String[] NOT_CLOSE_ICONS = {
+            "pause", "mute", "unmute", "sound", "son", "volume", "audio", "info", "privacy",
+            "adchoices", "ad choices", "report", "signaler", "feedback", "menu", "more", "plus",
+            "search", "rechercher", "replay", "rejouer", "share", "partager"};
+
     /** Lower-case, accents removed, trimmed. */
     static String norm(String s) {
         if (s == null) return "";
