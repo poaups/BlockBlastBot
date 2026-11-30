@@ -2,5 +2,5 @@
 <resources>
     <string name="app_name">Block Blast Bot</string>
     <string name="service_name">Block Blast Bot</string>
-    <string name="service_desc">Joue automatiquement à Block Blast : lit la grille à l\'écran et place les pièces pour toi. N\'envoie aucune donnée nulle part.</string>
+    <string name="service_desc">Joue automatiquement à Block Blast : lit la grille à l\'écran et place les pièces pour toi. Lit aussi les boutons à l\'écran pour fermer les pubs (uniquement les croix / Fermer / Passer). N\'envoie aucune donnée nulle part.</string>
 </resources>

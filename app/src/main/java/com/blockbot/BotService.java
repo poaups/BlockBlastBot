@@ -7,6 +7,7 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.HardwareBuffer;
 import android.os.Handler;
@@ -19,9 +20,12 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import com.blockbot.core.AdRules;
 import com.blockbot.core.Board;
 import com.blockbot.core.Piece;
 import com.blockbot.core.Solver;
@@ -81,7 +85,13 @@ public class BotService extends AccessibilityService {
         showOverlay();
     }
 
-    @Override public void onAccessibilityEvent(AccessibilityEvent event) { }
+    @Override public void onAccessibilityEvent(AccessibilityEvent event) {
+        if (event == null || event.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return;
+        CharSequence pkg = event.getPackageName(), cls = event.getClassName();
+        if (pkg == null || pkg.toString().equals(getPackageName())) return;
+        curPkg = pkg.toString();
+        if (cls != null && cls.toString().contains("Activity")) curClass = cls.toString();
+    }
 
     @Override public void onInterrupt() { stopBot(); }
 
@@ -445,11 +455,17 @@ public class BotService extends AccessibilityService {
             noShotSince = 0;
             Vision.Layout L = Vision.detect(f.px, f.w, f.h);
             if (L == null) {
-                if (++noBoard % 3 == 0) setStatus("grille introuvable (pub / menu ?)");
-                Thread.sleep(500);
+                long now = System.currentTimeMillis();
+                if (noBoardSince == 0) noBoardSince = now;
+                if (now - noBoardSince > 1200) handleAds(now, f.w, f.h);
+                else if (++noBoard % 3 == 0) setStatus("grille introuvable (pub / menu ?)");
+                Thread.sleep(450);
                 continue;
             }
             noBoard = 0;
+            noBoardSince = 0;
+            backsInARow = 0;
+            rememberGame();
             Vision.State s = Vision.read(f.px, f.w, f.h, L);
 
             // Fast path: the screen shows exactly what we expected after our last move.
@@ -583,6 +599,155 @@ public class BotService extends AccessibilityService {
                 chained = true;
             }
         }
+    }
+
+    // ------------------------------------------------------------------ ads
+
+    private static final String STORE = "com.android.vending";
+    private volatile String curPkg, curClass;   // foreground app / activity (from window events)
+    private String gamePkg, gameClass;          // learnt while the board is visible
+    private long noBoardSince, lastAdActionAt, lastBackAt, lastRemember;
+    private int backsInARow;
+
+    /** While the board is visible, remember which app/activity is the game. */
+    private void rememberGame() {
+        long now = System.currentTimeMillis();
+        if (gamePkg != null && now - lastRemember < 20000) return;
+        lastRemember = now;
+        try {
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            if (root != null && root.getPackageName() != null) {
+                String pkg = root.getPackageName().toString();
+                if (!pkg.equals(getPackageName())) {
+                    gamePkg = pkg;
+                    if (pkg.equals(curPkg) && curClass != null) gameClass = curClass;
+                }
+            }
+        } catch (Exception e) { Log.w(TAG, "rememberGame", e); }
+    }
+
+    private String activePackage() {
+        try {
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            if (root != null && root.getPackageName() != null) return root.getPackageName().toString();
+        } catch (Exception ignored) { }
+        return curPkg;
+    }
+
+    /**
+     * The board is gone (ad, store popup, menu). Close ads by clicking only buttons that are
+     * clearly close/skip buttons (see AdRules); come back to the game if a click left it.
+     */
+    private void handleAds(long now, int sw, int sh) throws InterruptedException {
+        String pkg = activePackage();
+        boolean inGame = pkg != null && pkg.equals(gamePkg);
+        boolean inStore = STORE.equals(pkg);
+        boolean elsewhere = pkg != null && gamePkg != null && !inGame && !inStore
+                && !pkg.equals(getPackageName()) && !pkg.equals("com.android.systemui");
+        if (elsewhere) {
+            // left the game right after one of our clicks (store app, browser...): go back
+            if (now - lastAdActionAt < 8000 && backsInARow < 4) {
+                back("sorti du jeu par erreur → retour");
+            } else {
+                setStatus("Block Blast n'est pas à l'écran");
+            }
+            return;
+        }
+        CloseButton c = findCloseButton(sw, sh);
+        if (c != null) {
+            boolean ok = click(c);
+            lastAdActionAt = now;
+            setStatus("pub : je ferme (" + c.label + ")" + (ok ? "" : " ?"));
+            Thread.sleep(700);
+            return;
+        }
+        // nothing to click
+        if (inStore && now - noBoardSince > 4000 && now - lastBackAt > 3000) {
+            back("store : retour");
+        } else if (inGame && gameClass != null && curClass != null && !curClass.equals(gameClass)
+                && now - noBoardSince > 35000 && now - lastBackAt > 10000) {
+            back("pub sans croix lisible : retour");   // last resort, only inside an ad screen
+        } else {
+            setStatus("pub / menu : j'attends une croix…");
+        }
+    }
+
+    private void back(String why) {
+        performGlobalAction(GLOBAL_ACTION_BACK);
+        lastBackAt = System.currentTimeMillis();
+        lastAdActionAt = lastBackAt;
+        backsInARow++;
+        setStatus(why);
+    }
+
+    private static final class CloseButton {
+        AccessibilityNodeInfo node; final Rect r = new Rect(); String label; int score;
+    }
+
+    /** Best close/skip button over all windows on screen (our own bubble excluded). */
+    private CloseButton findCloseButton(int sw, int sh) {
+        java.util.ArrayList<AccessibilityNodeInfo> roots = new java.util.ArrayList<>();
+        try {
+            for (AccessibilityWindowInfo w : getWindows()) {
+                AccessibilityNodeInfo r = w.getRoot();
+                if (r != null) roots.add(r);
+            }
+        } catch (Exception ignored) { }
+        if (roots.isEmpty()) {
+            AccessibilityNodeInfo r = getRootInActiveWindow();
+            if (r != null) roots.add(r);
+        }
+        CloseButton best = null;
+        java.util.ArrayDeque<AccessibilityNodeInfo> stack = new java.util.ArrayDeque<>();
+        for (AccessibilityNodeInfo root : roots) {
+            if (root.getPackageName() != null && root.getPackageName().toString().equals(getPackageName())) continue;
+            stack.clear();
+            stack.push(root);
+            int visited = 0;
+            while (!stack.isEmpty() && visited++ < 4000) {
+                AccessibilityNodeInfo n = stack.pop();
+                for (int i = 0; i < n.getChildCount(); i++) {
+                    AccessibilityNodeInfo ch = n.getChild(i);
+                    if (ch != null) stack.push(ch);
+                }
+                if (!n.isVisibleToUser()) continue;
+                Rect r = new Rect();
+                n.getBoundsInScreen(r);
+                String text = n.getText() == null ? null : n.getText().toString();
+                String desc = n.getContentDescription() == null ? null : n.getContentDescription().toString();
+                String id = n.getViewIdResourceName();
+                int sc = AdRules.score(text, desc, id, r.width(), r.height(), sw, sh);
+                if (sc <= 0) continue;
+                if (best == null || sc > best.score || (sc == best.score && r.top < best.r.top)) {
+                    best = new CloseButton();
+                    best.node = n;
+                    best.r.set(r);
+                    best.score = sc;
+                    best.label = text != null && !text.isEmpty() ? text : desc != null ? desc : id;
+                }
+            }
+        }
+        return best;
+    }
+
+    /** Click the button itself (no coordinates involved), else a small clickable parent, else a tap. */
+    private boolean click(CloseButton c) {
+        AccessibilityNodeInfo n = c.node;
+        for (int up = 0; up < 3 && n != null; up++) {
+            if (n.isClickable()) {
+                Rect r = new Rect();
+                n.getBoundsInScreen(r);
+                if (up == 0 || r.width() <= c.r.width() * 3 && r.height() <= c.r.height() * 3) {
+                    if (n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
+                }
+                break;   // a big clickable parent may be the ad itself: don't click it
+            }
+            n = n.getParent();
+        }
+        Path p = new Path();
+        p.moveTo(c.r.exactCenterX(), c.r.exactCenterY());
+        startGesture(new GestureDescription.StrokeDescription(p, 0, 60));
+        return true;
     }
 
     // ------------------------------------------------------------------ "lose" mode
