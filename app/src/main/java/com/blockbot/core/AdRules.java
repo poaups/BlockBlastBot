@@ -45,8 +45,29 @@ public final class AdRules {
     public static int cornerScore(String text, String desc, String viewId, boolean clickable,
                                   boolean insideWebView, int left, int top, int right, int bottom,
                                   int screenW, int screenH) {
-        if (!clickable || insideWebView) return 0;
+        return cornerScore(text, desc, viewId, clickable, insideWebView, false, left, top, right, bottom, screenW, screenH);
+    }
+
+    /**
+     * @param allowTinyWeb also accept a TINY element in the very corner of the ad's web content
+     *                     (end screens often draw their close cross there). Store badges, logos and
+     *                     "download" buttons are much bigger, so they never qualify.
+     */
+    public static int cornerScore(String text, String desc, String viewId, boolean clickable,
+                                  boolean insideWebView, boolean allowTinyWeb,
+                                  int left, int top, int right, int bottom, int screenW, int screenH) {
+        if (!clickable) return 0;
         int bw = right - left, bh = bottom - top;
+        if (insideWebView) {
+            if (!allowTinyWeb || bw <= 0 || bh <= 0) return 0;
+            boolean tiny = bw <= screenW * 0.12 && bh <= screenH * 0.06;
+            boolean extreme = top < screenH * 0.10 && (left < screenW * 0.15 || right > screenW * 0.85);
+            String all = (norm(text) + " " + norm(desc) + " " + norm(viewId)).trim();
+            for (String bad : FORBIDDEN) if (all.contains(bad)) return 0;
+            for (String bad : NOT_CLOSE_ICONS) if (all.contains(bad)) return 0;
+            if (all.contains("google play") || all.contains("app store")) return 0;
+            return tiny && extreme ? 1 : 0;
+        }
         if (bw <= 0 || bh <= 0 || bw > screenW * 0.32 || bh > screenH * 0.07) return 0;
         if (top > screenH * 0.16) return 0;                       // top of the screen only
         boolean leftCorner = left < screenW * 0.30, rightCorner = right > screenW * 0.70;

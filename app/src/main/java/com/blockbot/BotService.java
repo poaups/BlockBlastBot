@@ -563,6 +563,17 @@ public class BotService extends AccessibilityService {
                 Solver.Move m = loseMode ? worstMove(cur, solver.banned) : solver.bestMove(cur.board, cur.tray);
                 if (m == null) {
                     if (chained) { Thread.sleep(moveDelayMs()); break; }   // check the real screen first
+                    if ((solver.banned[0] | solver.banned[1] | solver.banned[2]) != 0) {
+                        // the only spots left were banned after a refusal (e.g. an "AD BREAK"
+                        // popped up mid-drag): that is not a lost game, try them again
+                        java.util.Arrays.fill(solver.banned, 0);
+                        banBoard = -1;
+                        forceMeasure = true;
+                        noMove = 0;
+                        setStatus("🎮 je réessaie la case refusée");
+                        Thread.sleep(400);
+                        break;
+                    }
                     if (++noMove >= 2) {
                         setStatus((loseMode ? "💀 " : "") + "Partie perdue : aucune pièce ne rentre (" + moves + " coups)");
                         loseMode = false;
@@ -705,7 +716,7 @@ public class BotService extends AccessibilityService {
         }
         if (inStore && now - noBoardSince > 4000 && now - lastBackAt > 3000) {
             back("📺 store : retour");
-        } else if (inGame && !gameScreen && now - noBoardSince > 35000 && now - lastBackAt > 10000) {
+        } else if (inGame && !gameScreen && now - noBoardSince > 20000 && now - lastBackAt > 8000) {
             back("📺 pub sans croix lisible : retour");   // only inside an ad screen
         } else if (gameScreen) {
             setStatus("🎮 grille cachée (menu / animation ?) · " + shortName(curClass));
@@ -735,11 +746,17 @@ public class BotService extends AccessibilityService {
     /** Best close/skip button over all windows on screen (our own bubble excluded). */
     private final java.util.HashSet<String> triedCorners = new java.util.HashSet<>();
     private String triedFor;
+    private long adScreenSince;
 
     private CloseButton findCloseButton(int sw, int sh, boolean adContext) {
         // corners already tried on this ad screen are skipped (try the next one)
         String screenKey = curPkg + "/" + curClass;
-        if (!screenKey.equals(triedFor)) { triedCorners.clear(); triedFor = screenKey; }
+        if (!screenKey.equals(triedFor)) {
+            triedCorners.clear();
+            triedFor = screenKey;
+            adScreenSince = System.currentTimeMillis();
+        }
+        boolean allowTinyWeb = System.currentTimeMillis() - adScreenSince > 6000;
         CloseButton corner = null;
         java.util.ArrayList<AccessibilityNodeInfo> roots = new java.util.ArrayList<>();
         try {
@@ -777,7 +794,7 @@ public class BotService extends AccessibilityService {
                 if (sc <= 0) {
                     if (adContext) {
                         int cs = AdRules.cornerScore(text, desc, id, n.isClickable(), insideWebView(n),
-                                r.left, r.top, r.right, r.bottom, sw, sh);
+                                allowTinyWeb, r.left, r.top, r.right, r.bottom, sw, sh);
                         String key = r.left + "," + r.top + "," + r.right + "," + r.bottom;
                         if (cs > 0 && !triedCorners.contains(key)
                                 && (corner == null || cs > corner.score || (cs == corner.score && r.top < corner.r.top))) {
